@@ -1102,6 +1102,61 @@ SELECT ID, K, Z, W FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (K) ORDE
 DROP TABLE TA, TB, TC, TD;
 > ok
 
+-- Join on a common column of a previous RIGHT JOIN
+
+CREATE TABLE TA(ID INT, K INT) AS VALUES (1, 5), (2, 6);
+> ok
+
+CREATE TABLE TC(ID INT, Z INT) AS VALUES (1, 10), (3, 30);
+> ok
+
+CREATE TABLE TD(ID INT, W INT) AS VALUES (3, 100), (9, 900);
+> ok
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (ID) ORDER BY W;
+> ID Z    W
+> -- ---- ---
+> 3  30   100
+> 9  null 900
+> rows (ordered): 2
+
+SELECT * FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (ID) ORDER BY W;
+> ID K    Z    W
+> -- ---- ---- ---
+> 3  null 30   100
+> 9  null null 900
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) LEFT JOIN TD USING (ID) ORDER BY ID;
+> ID Z  W
+> -- -- ----
+> 1  10 null
+> 3  30 100
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) JOIN TD USING (ID);
+> ID Z  W
+> -- -- ---
+> 3  30 100
+> rows: 1
+
+SELECT ID, Z, W FROM TA NATURAL RIGHT JOIN TC NATURAL RIGHT JOIN TD ORDER BY W;
+> ID Z    W
+> -- ---- ---
+> 3  30   100
+> 9  null 900
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA NATURAL RIGHT JOIN TC NATURAL LEFT JOIN TD ORDER BY ID;
+> ID Z  W
+> -- -- ----
+> 1  10 null
+> 3  30 100
+> rows (ordered): 2
+
+DROP TABLE TA, TC, TD;
+> ok
+
 SELECT *
     FROM (VALUES(1, 'A'), (2, 'B')) T1(A, B)
     JOIN (VALUES(2, 'C'), (3, 'D')) T2(A, C) USING (A);

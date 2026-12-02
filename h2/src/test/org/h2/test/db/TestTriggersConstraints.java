@@ -20,6 +20,7 @@ import javax.script.ScriptEngineManager;
 
 import org.h2.api.ErrorCode;
 import org.h2.api.Trigger;
+import org.h2.engine.IsolationLevel;
 import org.h2.message.DbException;
 import org.h2.test.TestBase;
 import org.h2.test.TestDb;
@@ -48,6 +49,8 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
     @Override
     public void test() throws Exception {
         deleteDb("trigger");
+        testSelfReferentialUpdate();
+        testReferentialActionWithLazySource();
         testWrongDataType();
         testTriggerDeadlock();
         testTriggerAdapter();
@@ -65,6 +68,61 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         testMultiPartForeignKeys();
         testConcurrent();
         deleteDb("trigger");
+    }
+
+    private void testSelfReferentialUpdate() throws SQLException {
+        for (IsolationLevel isolation : IsolationLevel.values()) {
+            for (String type : new String[] { "INTEGER", "BIGINT" }) {
+                for (String action : new String[] { "CASCADE", "SET NULL" }) {
+                    deleteDb("selfReference");
+                    String[][] expected = { { "11", null },
+                            { "12", action.equals("CASCADE") ? "11" : null } };
+                    try (Connection conn = getConnection("selfReference")) {
+                        Statement stat = conn.createStatement();
+                        stat.execute("CREATE TABLE TEST(ID " + type + " PRIMARY KEY, PARENT " + type
+                                + " REFERENCES TEST(ID) ON UPDATE " + action + ")");
+                        stat.execute("INSERT INTO TEST VALUES(1, NULL)");
+                        stat.execute("INSERT INTO TEST VALUES(2, 1)");
+                        conn.setTransactionIsolation(isolation.getJdbc());
+                        conn.setAutoCommit(false);
+                        assertEquals(2, stat.executeUpdate("UPDATE TEST SET ID = ID + 10"));
+                        assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"), expected);
+                        conn.rollback();
+                        assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"),
+                                new String[][] { { "1", null }, { "2", "1" } });
+                        assertEquals(2, stat.executeUpdate("UPDATE TEST SET ID = ID + 10"));
+                        conn.commit();
+                        assertThrows(ErrorCode.REFERENTIAL_INTEGRITY_VIOLATED_PARENT_MISSING_1, stat)
+                                .execute("INSERT INTO TEST VALUES(13, 1)");
+                        conn.rollback();
+                    }
+                    if (!config.memory) {
+                        try (Connection conn = getConnection("selfReference")) {
+                            assertResultSetOrdered(conn.createStatement().executeQuery("SELECT * FROM TEST ORDER BY ID"),
+                                    expected);
+                        }
+                    }
+                }
+            }
+        }
+        deleteDb("selfReference");
+    }
+
+    private void testReferentialActionWithLazySource() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("SET LAZY_QUERY_EXECUTION TRUE");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, PARENT INT REFERENCES TEST(ID) ON UPDATE CASCADE, "
+                    + "ORD INT, COPIED INT)");
+            stat.execute("CREATE INDEX I_ORD ON TEST(ORD)");
+            stat.execute("INSERT INTO TEST VALUES(1, NULL, 1, NULL), (2, 1, 2, NULL), (3, 1, 3, NULL)");
+            assertEquals(3, stat.executeUpdate("MERGE INTO TEST D USING "
+                    + "(SELECT ID, PARENT FROM TEST USE INDEX(I_ORD) WHERE ORD > 0) S ON D.ID = S.ID "
+                    + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.COPIED = S.PARENT"));
+            assertResultSetOrdered(stat.executeQuery("SELECT ID, PARENT, COPIED FROM TEST ORDER BY ID"),
+                    new String[][] { { "11", null, null }, { "12", "11", "1" }, { "13", "11", "1" } });
+            stat.execute("DROP TABLE TEST");
+        }
     }
 
     /**

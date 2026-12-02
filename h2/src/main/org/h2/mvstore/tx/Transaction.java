@@ -5,6 +5,7 @@
  */
 package org.h2.mvstore.tx;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -376,6 +377,42 @@ public final class Transaction {
         }
         for (TransactionMap<?, ?> transactionMap : transactionMaps.values()) {
             transactionMap.setStatementSnapshot(null);
+        }
+    }
+
+    /**
+     * Execute a nested statement with a fresh view of its dependencies, while
+     * preserving the outer statement's snapshots and version usage.
+     *
+     * @param maps the maps used by the nested statement
+     * @param action the nested statement
+     */
+    public void executeWithStatementSnapshot(HashSet<MVMap<Object, VersionedValue<Object>>> maps, Runnable action) {
+        ArrayList<TransactionMap<?, ?>.StatementSnapshot> snapshots = new ArrayList<>(maps.size());
+        for (MVMap<Object, VersionedValue<Object>> map : maps) {
+            snapshots.add(openMapX(map).saveStatementSnapshot());
+        }
+        RootReference<Long, Record<?, ?>>[] savedUndoLogRootReferences = undoLogRootReferences;
+        try {
+            VersionedBitSet committingTransactions;
+            do {
+                committingTransactions = store.committingTransactions.get();
+                for (MVMap<Object, VersionedValue<Object>> map : maps) {
+                    openMapX(map).refreshStatementSnapshot(committingTransactions.bits);
+                }
+                if (isReadCommitted()) {
+                    undoLogRootReferences = store.collectUndoLogRootReferences();
+                }
+            } while (committingTransactions != store.committingTransactions.get());
+            for (MVMap<Object, VersionedValue<Object>> map : maps) {
+                openMapX(map).promoteSnapshot();
+            }
+            action.run();
+        } finally {
+            for (TransactionMap<?, ?>.StatementSnapshot snapshot : snapshots) {
+                snapshot.restore();
+            }
+            undoLogRootReferences = savedUndoLogRootReferences;
         }
     }
 

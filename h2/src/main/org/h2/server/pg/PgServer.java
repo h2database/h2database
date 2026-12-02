@@ -66,6 +66,9 @@ public class PgServer implements Service {
     public static final int PG_TYPE_TIMESTAMP = 1114;
     public static final int PG_TYPE_TIMESTAMPTZ = 1184;
     public static final int PG_TYPE_NUMERIC = 1700;
+    public static final int PG_TYPE_JSON = 114;
+    public static final int PG_TYPE_JSONB = 3802;
+    public static final int PG_TYPE_UUID = 2950;
 
     private final HashSet<Integer> typeSet = new HashSet<>();
 

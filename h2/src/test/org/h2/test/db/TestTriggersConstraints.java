@@ -134,7 +134,8 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
             stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY) AS SELECT X FROM SYSTEM_RANGE(1, 100)");
             stat.execute("INSERT INTO P VALUES(1, NULL), (2, NULL)");
             stat.execute("INSERT INTO C VALUES(1, 1), (2, 2)");
-            stat.execute("CREATE TRIGGER T AFTER UPDATE ON C FOR EACH ROW CALL '" + DeleteTrigger.class.getName() + '\'');
+            stat.execute("CREATE TRIGGER T AFTER UPDATE ON C FOR EACH ROW CALL '"
+                    + DeleteTrigger.class.getName() + '\'');
             conn.setAutoCommit(false);
             assertEquals(2, stat.executeUpdate("MERGE INTO P D USING (VALUES 1, 2) S(ID) ON D.ID = S.ID "
                     + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.N = (SELECT COUNT(*) FROM TEST)"));

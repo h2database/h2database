@@ -51,6 +51,7 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         deleteDb("trigger");
         testSelfReferentialUpdate();
         testReferentialActionWithLazySource();
+        testReferentialActionWithTrigger();
         testWrongDataType();
         testTriggerDeadlock();
         testTriggerAdapter();
@@ -98,8 +99,8 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
                     }
                     if (!config.memory) {
                         try (Connection conn = getConnection("selfReference")) {
-                            assertResultSetOrdered(conn.createStatement().executeQuery("SELECT * FROM TEST ORDER BY ID"),
-                                    expected);
+                            Statement stat = conn.createStatement();
+                            assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"), expected);
                         }
                     }
                 }
@@ -113,15 +114,33 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
             Statement stat = conn.createStatement();
             stat.execute("SET LAZY_QUERY_EXECUTION TRUE");
             stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, PARENT INT REFERENCES TEST(ID) ON UPDATE CASCADE, "
-                    + "ORD INT, COPIED INT)");
-            stat.execute("CREATE INDEX I_ORD ON TEST(ORD)");
+                    + "N INT, COPIED INT)");
+            stat.execute("CREATE INDEX I_N ON TEST(N)");
             stat.execute("INSERT INTO TEST VALUES(1, NULL, 1, NULL), (2, 1, 2, NULL), (3, 1, 3, NULL)");
             assertEquals(3, stat.executeUpdate("MERGE INTO TEST D USING "
-                    + "(SELECT ID, PARENT FROM TEST USE INDEX(I_ORD) WHERE ORD > 0) S ON D.ID = S.ID "
+                    + "(SELECT ID, PARENT FROM TEST USE INDEX(I_N) WHERE N > 0) S ON D.ID = S.ID "
                     + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.COPIED = S.PARENT"));
             assertResultSetOrdered(stat.executeQuery("SELECT ID, PARENT, COPIED FROM TEST ORDER BY ID"),
                     new String[][] { { "11", null, null }, { "12", "11", "1" }, { "13", "11", "1" } });
             stat.execute("DROP TABLE TEST");
+        }
+    }
+
+    private void testReferentialActionWithTrigger() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE P(ID INT PRIMARY KEY, N BIGINT)");
+            stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT REFERENCES P(ID) ON UPDATE CASCADE)");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY) AS SELECT X FROM SYSTEM_RANGE(1, 100)");
+            stat.execute("INSERT INTO P VALUES(1, NULL), (2, NULL)");
+            stat.execute("INSERT INTO C VALUES(1, 1), (2, 2)");
+            stat.execute("CREATE TRIGGER T AFTER UPDATE ON C FOR EACH ROW CALL '" + DeleteTrigger.class.getName() + '\'');
+            conn.setAutoCommit(false);
+            assertEquals(2, stat.executeUpdate("MERGE INTO P D USING (VALUES 1, 2) S(ID) ON D.ID = S.ID "
+                    + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.N = (SELECT COUNT(*) FROM TEST)"));
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "11", "100" }, { "12", "0" } });
+            stat.execute("DROP TABLE C, P, TEST");
         }
     }
 

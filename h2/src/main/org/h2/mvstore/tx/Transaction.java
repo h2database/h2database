@@ -177,6 +177,8 @@ public final class Transaction {
      */
     private final Map<Integer, TransactionMap<?,?>> transactionMaps = new HashMap<>();
 
+    private long statementId;
+
     /**
      * The current isolation level.
      */
@@ -372,6 +374,7 @@ public final class Transaction {
      * Mark an exit from SQL statement execution within this transaction.
      */
     public void markStatementEnd() {
+        statementId++;
         if (allowNonRepeatableRead()) {
             releaseSnapshot();
         }
@@ -382,7 +385,8 @@ public final class Transaction {
 
     /**
      * Execute a nested statement with a fresh view of its dependencies, while
-     * preserving the outer statement's snapshots and version usage.
+     * preserving the outer statement's snapshots and version usage unless a
+     * command executed by the action ends that statement.
      *
      * @param maps the maps used by the nested statement
      * @param action the nested statement
@@ -393,6 +397,7 @@ public final class Transaction {
             snapshots.add(openMapX(map).saveStatementSnapshot());
         }
         RootReference<Long, Record<?, ?>>[] savedUndoLogRootReferences = undoLogRootReferences;
+        long savedStatementId = statementId;
         try {
             VersionedBitSet committingTransactions;
             do {
@@ -409,10 +414,13 @@ public final class Transaction {
             }
             action.run();
         } finally {
-            for (TransactionMap<?, ?>.StatementSnapshot snapshot : snapshots) {
-                snapshot.restore();
+            // A command executed by a trigger may have ended these snapshots.
+            if (statementId == savedStatementId) {
+                for (TransactionMap<?, ?>.StatementSnapshot snapshot : snapshots) {
+                    snapshot.restore();
+                }
+                undoLogRootReferences = savedUndoLogRootReferences;
             }
-            undoLogRootReferences = savedUndoLogRootReferences;
         }
     }
 

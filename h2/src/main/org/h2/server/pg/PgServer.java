@@ -66,6 +66,9 @@ public class PgServer implements Service {
     public static final int PG_TYPE_TIMESTAMP = 1114;
     public static final int PG_TYPE_TIMESTAMPTZ = 1184;
     public static final int PG_TYPE_NUMERIC = 1700;
+    public static final int PG_TYPE_JSON = 114;
+    public static final int PG_TYPE_JSONB = 3802;
+    public static final int PG_TYPE_UUID = 2950;
 
     private final HashSet<Integer> typeSet = new HashSet<>();
 
@@ -379,6 +382,10 @@ public class PgServer implements Service {
         case PG_TYPE_NUMERIC:
             valueType = Value.NUMERIC;
             break;
+        case PG_TYPE_UUID:
+            return "uuid";
+        case PG_TYPE_JSON:
+            return "json";
         case 2205:
             return "regclass";
         default:
@@ -398,7 +405,13 @@ public class PgServer implements Service {
         case Value.BOOLEAN:
             return PG_TYPE_BOOL;
         case Value.VARCHAR:
+        case Value.VARCHAR_IGNORECASE:
+        case Value.ENUM:
             return PG_TYPE_VARCHAR;
+        case Value.UUID:
+            return PG_TYPE_UUID;
+        case Value.JSON:
+            return PG_TYPE_JSON;
         case Value.NULL:
         case Value.CLOB:
             return PG_TYPE_TEXT;
@@ -429,6 +442,7 @@ public class PgServer implements Service {
             return PG_TYPE_TIMESTAMPTZ;
         case Value.BINARY:
         case Value.VARBINARY:
+        case Value.BLOB:
             return PG_TYPE_BYTEA;
         case Value.ARRAY: {
             type = (TypeInfo) type.getExtTypeInfo();

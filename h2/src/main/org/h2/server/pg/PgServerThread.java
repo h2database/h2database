@@ -24,7 +24,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.h2.api.ErrorCode;
@@ -34,6 +36,7 @@ import org.h2.engine.ConnectionInfo;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
 import org.h2.engine.Engine;
+import org.h2.engine.IsolationLevel;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.SysProperties;
 import org.h2.expression.ParameterInterface;
@@ -55,10 +58,12 @@ import org.h2.value.TypeInfo;
 import org.h2.value.Value;
 import org.h2.value.ValueArray;
 import org.h2.value.ValueBigint;
+import org.h2.value.ValueBoolean;
 import org.h2.value.ValueDate;
 import org.h2.value.ValueDecfloat;
 import org.h2.value.ValueDouble;
 import org.h2.value.ValueInteger;
+import org.h2.value.ValueJson;
 import org.h2.value.ValueNull;
 import org.h2.value.ValueNumeric;
 import org.h2.value.ValueReal;
@@ -67,6 +72,7 @@ import org.h2.value.ValueTime;
 import org.h2.value.ValueTimeTimeZone;
 import org.h2.value.ValueTimestamp;
 import org.h2.value.ValueTimestampTimeZone;
+import org.h2.value.ValueUuid;
 import org.h2.value.ValueVarbinary;
 import org.h2.value.ValueVarchar;
 
@@ -75,7 +81,13 @@ import org.h2.value.ValueVarchar;
  */
 public final class PgServerThread implements Runnable {
 
-    private static final boolean INTEGER_DATE_TYPES = false;
+    private static final boolean INTEGER_DATE_TYPES = true;
+
+    private static final Pattern BEGIN_WITH_ISOLATION = Pattern.compile(
+            "begin\\s+transaction\\s+isolation\\s+level\\s+"
+            + "(read\\s+uncommitted|read\\s+committed|repeatable\\s+read|snapshot|serializable)\\s*;?\\s*");
+
+    private static final long MICROS_PER_DAY = 86_400_000_000L;
 
     private static final Pattern SHOULD_QUOTE = Pattern.compile(".*[\",\\\\{}].*");
 
@@ -110,6 +122,7 @@ public final class PgServerThread implements Runnable {
     private DataOutputStream dataOut;
     private Thread thread;
     private boolean initDone;
+    private boolean skipUntilSync;
     private String userName;
     private String databaseName;
     private int processId;
@@ -201,6 +214,10 @@ public final class PgServerThread implements Runnable {
             throw new EOFException();
         }
         dataIn = new DataInputStream(new ByteArrayInputStream(data, 0, len));
+        // after an error, ignore the rest of an extended query until Sync
+        if (skipUntilSync && x != 'S' && x != 'Q' && x != 'X') {
+            return;
+        }
         switch (x) {
         case 0:
             server.trace("Init");
@@ -543,6 +560,14 @@ public final class PgServerThread implements Runnable {
             s = "CALL 63";
         } else if (lower.startsWith("set client_encoding to")) {
             s = "set DATESTYLE ISO";
+        } else {
+            // used by Npgsql, not supported by the H2 parser; anything else is left for the parser to reject
+            Matcher begin = BEGIN_WITH_ISOLATION.matcher(lower);
+            if (begin.matches()) {
+                String level = begin.group(1).replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
+                session.setIsolationLevel(IsolationLevel.fromSql(level));
+                s = "BEGIN";
+            }
         }
         // s = StringUtils.replaceAll(s, "i.indkey[ia.attnum-1]", "0");
         if (server.getTrace()) {
@@ -603,12 +628,29 @@ public final class PgServerThread implements Runnable {
         return DateTimeUtils.absoluteDayFromDateValue(dateValue) - 10_957;
     }
 
+    private static long fromPostgresDays(long days) {
+        return DateTimeUtils.dateValueFromAbsoluteDay(days + 10_957);
+    }
+
+    private ValueTimestampTimeZone toSessionTimeZone(ValueTimestampTimeZone v) {
+        long dateValue = v.getDateValue();
+        long timeNanos = v.getTimeNanos();
+        int offset = v.getTimeZoneOffsetSeconds();
+        int sessionOffset = session.currentTimeZone()
+                .getTimeZoneOffsetUTC(DateTimeUtils.getEpochSeconds(dateValue, timeNanos, offset));
+        return DateTimeUtils.timestampTimeZoneAtOffset(dateValue, timeNanos, offset, sessionOffset);
+    }
+
     private void writeDataColumn(Value v, int pgType, boolean text) throws IOException {
         if (v == ValueNull.INSTANCE) {
             writeInt(-1);
             return;
         }
         if (text) {
+            // like PostgreSQL, use the session time zone; some clients, such as psqlODBC, ignore the offset
+            if (pgType == PgServer.PG_TYPE_TIMESTAMPTZ) {
+                v = toSessionTimeZone((ValueTimestampTimeZone) v);
+            }
             // plain text
             switch (pgType) {
             case PgServer.PG_TYPE_BOOL:
@@ -737,11 +779,24 @@ public final class PgServerThread implements Runnable {
                 ValueTimestampTimeZone t = (ValueTimestampTimeZone) v;
                 long m = toPostgreDays(t.getDateValue()) * 86_400;
                 long nanos = t.getTimeNanos() - t.getTimeZoneOffsetSeconds() * 1_000_000_000L;
-                if (nanos < 0L) {
-                    m--;
-                    nanos += DateTimeUtils.NANOS_PER_DAY;
-                }
                 writeTimestampBinary(m, nanos);
+                break;
+            }
+            // the binary format of these types is the same as their text format
+            case PgServer.PG_TYPE_VARCHAR:
+            case PgServer.PG_TYPE_TEXT:
+            case PgServer.PG_TYPE_BPCHAR:
+            case PgServer.PG_TYPE_JSON:
+            case PgServer.PG_TYPE_UNKNOWN: {
+                byte[] data = v.getString().getBytes(getEncoding());
+                writeInt(data.length);
+                write(data);
+                break;
+            }
+            case PgServer.PG_TYPE_UUID: {
+                byte[] data = ((ValueUuid) v.convertTo(Value.UUID)).getBytes();
+                writeInt(data.length);
+                write(data);
                 break;
             }
             default: throw new IllegalStateException("output binary format is undefined");
@@ -884,7 +939,10 @@ public final class PgServerThread implements Runnable {
                 break;
             }
             }
-            value = ValueVarchar.get(str, session);
+            // a character string converted to JSON becomes a JSON string, so parse it here
+            value = pgType == PgServer.PG_TYPE_JSON || pgType == PgServer.PG_TYPE_JSONB
+                    ? ValueJson.fromJson(str)
+                    : ValueVarchar.get(str, session);
         } else {
             // binary
             switch (pgType) {
@@ -917,6 +975,57 @@ public final class PgServerThread implements Runnable {
             case PgServer.PG_TYPE_NUMERIC:
                 value = readNumericBinary(paramLen);
                 break;
+            case PgServer.PG_TYPE_BOOL:
+                checkParamLength(1, paramLen);
+                value = ValueBoolean.get(readByte() != 0);
+                break;
+            case PgServer.PG_TYPE_UUID: {
+                checkParamLength(16, paramLen);
+                long high = dataIn.readLong();
+                value = ValueUuid.get(high, dataIn.readLong());
+                break;
+            }
+            case PgServer.PG_TYPE_JSON: {
+                byte[] json = Utils.newBytes(paramLen);
+                readFully(json);
+                value = ValueJson.fromJson(new String(json, getEncoding()));
+                break;
+            }
+            // binary jsonb is a version byte followed by the document as text
+            case PgServer.PG_TYPE_JSONB: {
+                byte[] data = Utils.newBytes(paramLen);
+                readFully(data);
+                if (paramLen < 1 || data[0] != 1) {
+                    throw new IOException("Unsupported jsonb format");
+                }
+                value = ValueJson.fromJson(new String(data, 1, paramLen - 1, getEncoding()));
+                break;
+            }
+            case PgServer.PG_TYPE_DATE:
+                checkParamLength(4, paramLen);
+                value = ValueDate.fromDateValue(fromPostgresDays(readInt()));
+                break;
+            case PgServer.PG_TYPE_TIME:
+                checkParamLength(8, paramLen);
+                value = ValueTime.fromNanos(dataIn.readLong() * 1_000L);
+                break;
+            case PgServer.PG_TYPE_TIMESTAMP: {
+                checkParamLength(8, paramLen);
+                long micros = dataIn.readLong();
+                value = ValueTimestamp.fromDateValueAndNanos(
+                        fromPostgresDays(Math.floorDiv(micros, MICROS_PER_DAY)),
+                        Math.floorMod(micros, MICROS_PER_DAY) * 1_000L);
+                break;
+            }
+            case PgServer.PG_TYPE_TIMESTAMPTZ: {
+                // the value is a UTC instant
+                checkParamLength(8, paramLen);
+                long micros = dataIn.readLong();
+                value = ValueTimestampTimeZone.fromDateValueAndNanos(
+                        fromPostgresDays(Math.floorDiv(micros, MICROS_PER_DAY)),
+                        Math.floorMod(micros, MICROS_PER_DAY) * 1_000L, 0);
+                break;
+            }
             default:
                 server.trace("Binary format for type: "+pgType+" is unsupported");
                 byte[] d = Utils.newBytes(paramLen);
@@ -992,6 +1101,7 @@ public final class PgServerThread implements Runnable {
         writeString(e.toString());
         write(0);
         sendMessage();
+        skipUntilSync = true;
     }
 
     private void sendCancelQueryResponse() throws IOException {
@@ -1115,6 +1225,8 @@ public final class PgServerThread implements Runnable {
         switch (pgType) {
         case PgServer.PG_TYPE_BOOL:
             return 1;
+        case PgServer.PG_TYPE_UUID:
+            return 16;
         case PgServer.PG_TYPE_VARCHAR:
             return Math.max(255, precision + 10);
         default:
@@ -1132,7 +1244,9 @@ public final class PgServerThread implements Runnable {
         writeString("08P01");
         write('M');
         writeString(message);
+        write(0);
         sendMessage();
+        skipUntilSync = true;
     }
 
     private void sendParseComplete() throws IOException {
@@ -1218,6 +1332,7 @@ public final class PgServerThread implements Runnable {
     }
 
     private void sendReadyForQuery() throws IOException {
+        skipUntilSync = false;
         startMessage('Z');
         write((byte) (session.getAutoCommit() ? /* idle */ 'I' : /* in a transaction block */ 'T'));
         sendMessage();

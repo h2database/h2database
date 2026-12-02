@@ -118,8 +118,10 @@ public final class MVPrimaryIndex extends MVIndex<Long, SearchRow> {
                     // committed
                     errorCode = ErrorCode.DUPLICATE_KEY_1;
                 }
-                DbException e = DbException.get(errorCode,
-                        getDuplicatePrimaryKeyMessage(mainIndexColumn).append(' ').append(old).toString());
+                // Report only the key, the current user may have no SELECT
+                // right on the existing row
+                DbException e = DbException.get(errorCode, getDuplicatePrimaryKeyMessage(mainIndexColumn)
+                        .append(" VALUES (").append(rowKey).append(')').toString());
                 e.setSource(this);
                 throw e;
             }

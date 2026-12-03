@@ -49,9 +49,11 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
     @Override
     public void test() throws Exception {
         deleteDb("trigger");
-        testSelfReferentialUpdate();
+        testReferentialDeleteSetDefault();
+        testReferentialActionIsolation();
         testReferentialActionWithLazySource();
         testReferentialActionWithTrigger();
+        testSelfReferentialUpdate();
         testWrongDataType();
         testTriggerDeadlock();
         testTriggerAdapter();
@@ -141,7 +143,66 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
                     + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.N = (SELECT COUNT(*) FROM TEST)"));
             assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
                     new String[][] { { "11", "100" }, { "12", "0" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "1", "11" }, { "2", "12" } });
             stat.execute("DROP TABLE C, P, TEST");
+        }
+    }
+
+    private void testReferentialDeleteSetDefault() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE P(ID INT PRIMARY KEY)");
+            stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT DEFAULT 0 UNIQUE "
+                    + "REFERENCES P(ID) ON DELETE SET DEFAULT)");
+            stat.execute("CREATE TABLE G(ID INT PRIMARY KEY, P INT REFERENCES C(P) ON UPDATE CASCADE)");
+            stat.execute("INSERT INTO P VALUES(0), (1), (2)");
+            stat.execute("INSERT INTO C VALUES(10, 1), (20, 2)");
+            stat.execute("INSERT INTO G VALUES(100, 1), (200, 2)");
+            conn.setAutoCommit(false);
+            assertEquals(1, stat.executeUpdate("DELETE FROM P WHERE ID = 1"));
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "0" }, { "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "10", "0" }, { "20", "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM G ORDER BY ID"),
+                    new String[][] { { "100", "0" }, { "200", "2" } });
+            conn.rollback();
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "0" }, { "1" }, { "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "10", "1" }, { "20", "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM G ORDER BY ID"),
+                    new String[][] { { "100", "1" }, { "200", "2" } });
+            stat.execute("DROP TABLE G, C, P");
+        }
+    }
+
+    private void testReferentialActionIsolation() throws SQLException {
+        for (IsolationLevel isolation : new IsolationLevel[] { IsolationLevel.REPEATABLE_READ,
+                IsolationLevel.SNAPSHOT, IsolationLevel.SERIALIZABLE }) {
+            try (Connection conn = getConnection("trigger"); Connection other = getConnection("trigger")) {
+                Statement stat = conn.createStatement();
+                stat.execute("CREATE TABLE P(ID INT PRIMARY KEY)");
+                stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT REFERENCES P(ID) ON UPDATE CASCADE, N INT)");
+                stat.execute("INSERT INTO P VALUES(1), (2)");
+                stat.execute("INSERT INTO C VALUES(1, 1, 20), (2, 2, 20)");
+                stat.execute("ALTER TABLE C ADD CHECK(ID <> 1 OR N = (SELECT N FROM C WHERE ID = 2))");
+                conn.setTransactionIsolation(isolation.getJdbc());
+                conn.setAutoCommit(false);
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "1", "20" }, { "2", "2", "20" } });
+                assertEquals(1, other.createStatement().executeUpdate("UPDATE C SET N = 200 WHERE ID = 2"));
+                assertEquals(1, stat.executeUpdate("UPDATE P SET ID = 11 WHERE ID = 1"));
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "11", "20" }, { "2", "2", "20" } });
+                conn.rollback();
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                        new String[][] { { "1" }, { "2" } });
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "1", "20" }, { "2", "2", "200" } });
+                stat.execute("DROP TABLE C, P");
+            }
         }
     }
 

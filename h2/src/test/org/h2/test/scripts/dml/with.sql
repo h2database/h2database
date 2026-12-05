@@ -376,5 +376,106 @@ a
 };
 > update count: 0
 
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM (SELECT N FROM X) D;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM TEST WHERE N IN (SELECT N FROM X);
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT 'X' AS C FROM DUAL WHERE EXISTS (SELECT 1 FROM X WHERE N = 7);
+{
+a
+> C
+> -
+> rows: 0
+b
+> C
+> -
+> X
+> rows: 1
+a
+> C
+> -
+> rows: 0
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X UNION ALL SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+b
+> N
+> -
+> 7
+> 7
+> rows: 2
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+};
+> update count: 0
+
 DROP TABLE TEST;
 > ok

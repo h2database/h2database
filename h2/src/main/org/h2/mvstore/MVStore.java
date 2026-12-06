@@ -1417,7 +1417,7 @@ public final class MVStore implements AutoCloseable {
     }
 
     private boolean requireStore() {
-        return 3 * unsavedMemory > 4 * autoCommitMemory;
+        return 3L * unsavedMemory > 4L * autoCommitMemory;
     }
 
     private boolean needStore() {

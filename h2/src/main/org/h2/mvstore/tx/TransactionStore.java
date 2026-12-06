@@ -753,7 +753,7 @@ public class TransactionStore implements AutoCloseable
                         int unsaved = store.getUnsavedMemory();
                         int max = store.getAutoCommitMemory();
                         // save at 3/4 capacity
-                        if (unsaved * 4 > max * 3) {
+                        if (unsaved * 4L > max * 3L) {
                             store.tryCommit();
                         }
                     }

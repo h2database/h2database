@@ -869,3 +869,4 @@ oversized preclude probes rdn rebinding recv refunds refused reopened resume
 revenue revokes served slip south spinning ssn substituting tmf tombstones
 traversed trips ufffd unauthenticated unqualified usernames varlong walking
 walks
+capped headroom

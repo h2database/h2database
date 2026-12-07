@@ -7,6 +7,8 @@ package org.h2.mvstore;
 
 import java.nio.ByteBuffer;
 
+import org.h2.util.Utils;
+
 /**
  * An auto-resize buffer to write data into a ByteBuffer.
  */
@@ -22,6 +24,17 @@ public class WriteBuffer {
      * The minimum number of bytes to grow a buffer at a time.
      */
     private static final int MIN_GROW = 1024 * 1024;
+
+    /**
+     * The maximum capacity of the buffer. Most JVMs cannot allocate an array
+     * of exactly Integer.MAX_VALUE elements (some header words are reserved),
+     * so growing to that size always fails with an OutOfMemoryError, even if a
+     * slightly smaller buffer would be enough. The headroom below
+     * Integer.MAX_VALUE can be set with the system property
+     * h2.writeBufferMaxCapacityHeadroom (default: 2).
+     */
+    private static final int MAX_CAPACITY = Integer.MAX_VALUE
+            - Math.max(0, Utils.getProperty("h2.writeBufferMaxCapacityHeadroom", 2));
 
     /**
      * The buffer that is used after a clear operation.
@@ -311,8 +324,8 @@ public class WriteBuffer {
         long grow = Math.max(needed, MIN_GROW);
         // grow at least 50% of the current size
         grow = Math.max(temp.capacity() / 2, grow);
-        // the new capacity is at most Integer.MAX_VALUE
-        int newCapacity = (int) Math.min(Integer.MAX_VALUE, temp.capacity() + grow);
+        // the new capacity is at most MAX_CAPACITY
+        int newCapacity = (int) Math.min(MAX_CAPACITY, temp.capacity() + grow);
         if (newCapacity < needed) {
             throw new OutOfMemoryError("Capacity: " + newCapacity + " needed: " + needed);
         }

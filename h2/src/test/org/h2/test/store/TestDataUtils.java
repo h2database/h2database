@@ -35,6 +35,7 @@ public class TestDataUtils extends TestBase {
     public void test() {
         testParse();
         testWriteBuffer();
+        testWriteBufferGrowNearMaxCapacity();
         testEncodeLength();
         testFletcher();
         testMap();
@@ -49,6 +50,24 @@ public class TestDataUtils extends TestBase {
         WriteBuffer buff = new WriteBuffer();
         buff.put(new byte[1500000]);
         buff.put(new byte[1900000]);
+    }
+
+    private void testWriteBufferGrowNearMaxCapacity() {
+        // Growing a buffer of more than about 1.43 GB by at least 50% exceeds
+        // Integer.MAX_VALUE, so the new capacity is capped. The cap must be an
+        // array size that the JVM can allocate, otherwise even a tiny write
+        // fails with an OutOfMemoryError.
+        int capacity = 1_500_000_000;
+        long required = (long) capacity + Integer.MAX_VALUE + 256L * 1024 * 1024;
+        if (Runtime.getRuntime().maxMemory() < required) {
+            // not enough heap to run this test
+            return;
+        }
+        WriteBuffer buff = new WriteBuffer(capacity);
+        buff.position(capacity - 10);
+        buff.put(new byte[100]);
+        assertEquals(capacity + 90, buff.position());
+        assertTrue(buff.capacity() > capacity);
     }
 
     private void testFletcher() {

@@ -21,6 +21,7 @@ Change Log
 
 <h2>Next Version (unreleased)</h2>
 <ul>
+    <li>Issue #4621: WriteBuffer could not grow beyond about 1.4 GB: the new capacity was capped at Integer.MAX_VALUE, which cannot be allocated</li>
     <li>Issue #4129: OR comparisons between boolean and numeric values fail in compatibility modes</li>
     <li>RIGHT JOIN ... USING or NATURAL RIGHT JOIN returns wrong values of a common column when the left table
     already has common columns of a previous join</li>

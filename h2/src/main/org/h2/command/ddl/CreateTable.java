@@ -134,25 +134,7 @@ public class CreateTable extends CommandWithColumns {
             createConstraints();
             HashSet<DbObject> set = new HashSet<>();
             table.addDependencies(set);
-            for (DbObject obj : set) {
-                if (obj == table) {
-                    continue;
-                }
-                if (obj.getType() == DbObject.TABLE_OR_VIEW) {
-                    if (obj instanceof Table) {
-                        Table t = (Table) obj;
-                        if (t.getId() > table.getId()) {
-                            throw DbException.get(
-                                    ErrorCode.FEATURE_NOT_SUPPORTED_1,
-                                    "Table depends on another table " +
-                                    "with a higher ID: " + t +
-                                    ", this is currently not supported, " +
-                                    "as it would prevent the database from " +
-                                    "being re-opened");
-                        }
-                    }
-                }
-            }
+            checkNoDependencyOnHigherId(table, set);
             if (asQuery != null && !withNoData) {
                 insertAsData(isSessionTemporary, db, table);
             }
@@ -169,6 +151,36 @@ public class CreateTable extends CommandWithColumns {
             throw e;
         }
         return 0;
+    }
+
+    /**
+     * Check that the table does not depend on a table or view with a higher
+     * id. Such a table could not be created when the database is opened again,
+     * because tables are created in the order of their ids.
+     *
+     * @param table the table
+     * @param dependencies the objects the table depends on
+     */
+    static void checkNoDependencyOnHigherId(Table table, Iterable<DbObject> dependencies) {
+        for (DbObject obj : dependencies) {
+            if (obj == table) {
+                continue;
+            }
+            if (obj.getType() == DbObject.TABLE_OR_VIEW) {
+                if (obj instanceof Table) {
+                    Table t = (Table) obj;
+                    if (t.getId() > table.getId()) {
+                        throw DbException.get(
+                                ErrorCode.FEATURE_NOT_SUPPORTED_1,
+                                "Table depends on another table " +
+                                "with a higher ID: " + t +
+                                ", this is currently not supported, " +
+                                "as it would prevent the database from " +
+                                "being re-opened");
+                    }
+                }
+            }
+        }
     }
 
     /** This is called from REFRESH MATERIALIZED VIEW */

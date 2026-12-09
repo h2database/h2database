@@ -182,7 +182,7 @@ public class Select extends Query {
         String alias = filter.getTableAlias();
         for (TableFilter f : filters) {
             // Tables without aliases are not checked, they may have the same name in different schemas
-            if ((filter.hasAlias() || f.hasAlias()) && db.equalsIdentifiers(alias, f.getTableAlias())) {
+            if ((hasExposedAlias(filter) || hasExposedAlias(f)) && db.equalsIdentifiers(alias, f.getTableAlias())) {
                 throw DbException.get(ErrorCode.DUPLICATE_TABLE_ALIAS_1, alias);
             }
         }
@@ -190,6 +190,10 @@ public class Select extends Query {
         if (isTop) {
             topFilters.add(filter);
         }
+    }
+
+    private static boolean hasExposedAlias(TableFilter filter) {
+        return filter.hasAlias() || filter.getSynonym() != null;
     }
 
     public void setExpressions(ArrayList<Expression> expressions) {
@@ -233,6 +237,14 @@ public class Select extends Query {
 
     public ArrayList<Expression> getGroupBy() {
         return group;
+    }
+
+    @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (groupData != null) {
+            groupData.setSession(currentSession);
+        }
     }
 
     /**
@@ -950,6 +962,18 @@ public class Select extends Query {
                 for (TableFilter f : filters) {
                     if (db.equalsIdentifiers(tableAlias, f.getTableAlias())) {
                         if (schemaName == null || db.equalsIdentifiers(schemaName, f.getSchemaName())) {
+                            if (hasExceptColumns) {
+                                w.mapColumns(f, 1, Expression.MAP_INITIAL);
+                                exceptTableColumns = w.mapExceptColumns();
+                            }
+                            filter = f;
+                            break;
+                        }
+                    }
+                }
+                if (filter == null) {
+                    for (TableFilter f : filters) {
+                        if (f.isSynonymTarget(db, schemaName, tableAlias)) {
                             if (hasExceptColumns) {
                                 w.mapColumns(f, 1, Expression.MAP_INITIAL);
                                 exceptTableColumns = w.mapExceptColumns();

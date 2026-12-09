@@ -457,6 +457,14 @@ public abstract class Query extends Prepared {
     }
 
     @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (sort != null) {
+            sort.setSession(currentSession);
+        }
+    }
+
+    @Override
     public boolean isQuery() {
         return true;
     }

@@ -54,6 +54,13 @@ public final class ExpressionColumn extends Expression {
     private Column column;
 
     /**
+     * Whether this column reference was resolved through the name of the
+     * table behind a synonym instead of the exposed name of the table
+     * reference.
+     */
+    private boolean mappedToSynonymTarget;
+
+    /**
      * Creates a new column reference for metadata of queries; should not be
      * used as normal expression.
      *
@@ -133,10 +140,18 @@ public final class ExpressionColumn extends Expression {
 
     @Override
     public StringBuilder getUnenclosedSQL(StringBuilder builder, int sqlFlags) {
-        if (schemaName != null) {
-            ParserUtil.quoteIdentifier(builder, schemaName, sqlFlags).append('.');
-        }
-        if (tableAlias != null) {
+        TableFilter filter;
+        if (tableAlias != null && columnResolver instanceof TableFilter
+                && (filter = (TableFilter) columnResolver).getSynonym() != null) {
+            /*
+             * The table reference is written as "table AS synonym" in the
+             * regenerated SQL, so the qualifier must be the synonym name.
+             */
+            ParserUtil.quoteIdentifier(builder, filter.getTableAlias(), sqlFlags).append('.');
+        } else if (tableAlias != null) {
+            if (schemaName != null) {
+                ParserUtil.quoteIdentifier(builder, schemaName, sqlFlags).append('.');
+            }
             ParserUtil.quoteIdentifier(builder, tableAlias, sqlFlags).append('.');
         } else if (column != null && isCommonJoinColumn()) {
             /*
@@ -191,16 +206,19 @@ public final class ExpressionColumn extends Expression {
 
     @Override
     public void mapColumns(ColumnResolver resolver, int level, int state) {
-        if (tableAlias != null && !database.equalsIdentifiers(tableAlias, resolver.getTableAlias())) {
-            return;
-        }
-        if (schemaName != null && !database.equalsIdentifiers(schemaName, resolver.getSchemaName())) {
-            return;
+        boolean toSynonymTarget = false;
+        if (tableAlias != null && !database.equalsIdentifiers(tableAlias, resolver.getTableAlias())
+                || schemaName != null && !database.equalsIdentifiers(schemaName, resolver.getSchemaName())) {
+            if (tableAlias == null || !(resolver instanceof TableFilter)
+                    || !((TableFilter) resolver).isSynonymTarget(database, schemaName, tableAlias)) {
+                return;
+            }
+            toSynonymTarget = true;
         }
         if (rowId) {
             Column col = resolver.getRowIdColumn();
             if (col != null) {
-                mapColumn(resolver, col, level);
+                mapColumn(resolver, col, level, toSynonymTarget);
             }
             return;
         }
@@ -228,33 +246,42 @@ public final class ExpressionColumn extends Expression {
                              * value of the common column comes from the
                              * replacement (right-side) filter.
                              */
-                            mapColumn(tableFilter.getCommonJoinColumnsFilter(col), replacement, level);
+                            mapColumn(tableFilter.getCommonJoinColumnsFilter(col), replacement, level,
+                                    toSynonymTarget);
                             return;
                         }
                     }
                 }
             }
-            mapColumn(resolver, col, level);
+            mapColumn(resolver, col, level, toSynonymTarget);
             return;
         }
         Column[] columns = resolver.getSystemColumns();
         for (int i = 0; columns != null && i < columns.length; i++) {
             col = columns[i];
             if (database.equalsIdentifiers(columnName, col.getName())) {
-                mapColumn(resolver, col, level);
+                mapColumn(resolver, col, level, toSynonymTarget);
                 return;
             }
         }
     }
 
-    private void mapColumn(ColumnResolver resolver, Column col, int level) {
+    private void mapColumn(ColumnResolver resolver, Column col, int level, boolean toSynonymTarget) {
         if (this.columnResolver == null) {
             queryLevel = level;
             column = col;
             this.columnResolver = resolver;
+            mappedToSynonymTarget = toSynonymTarget;
         } else if (queryLevel == level && this.columnResolver != resolver) {
             if (resolver instanceof SelectListColumnResolver) {
                 // ignore - already mapped, that's ok
+            } else if (toSynonymTarget != mappedToSynonymTarget) {
+                // a reference through the exposed name takes precedence
+                if (mappedToSynonymTarget) {
+                    column = col;
+                    this.columnResolver = resolver;
+                    mappedToSynonymTarget = false;
+                }
             } else {
                 throw DbException.get(ErrorCode.AMBIGUOUS_COLUMN_NAME_1, columnName);
             }

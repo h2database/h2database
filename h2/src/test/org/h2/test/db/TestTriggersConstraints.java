@@ -579,6 +579,141 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         stat.execute("INSERT INTO TEST VALUES (2, 3, 2)");
         stat.execute("DROP TABLE TEST");
         otherConnection.close();
+
+        // Issue #4063: check constraint with subqueries evaluated after creating session closes
+        testCheckConstraintSubqueriesAcrossSessions();
+    }
+
+    private void testCheckConstraintSubqueriesAcrossSessions() throws SQLException {
+        // Aggregate subquery (issue #4063) + violation enforcement must remain intact
+        Connection conn = getConnection("trigger");
+        Statement stat = conn.createStatement();
+        stat.execute("DROP TABLE IF EXISTS FOO");
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT MY_CONSTRAINT CHECK ("
+                + "(SELECT COUNT(*) FROM FOO WHERE NAME = 'somethingElse') = 0)");
+        stat.execute("INSERT INTO FOO VALUES ('lorem')");
+        Connection otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'ipsum'");
+        assertResult("ipsum", stat, "SELECT NAME FROM FOO");
+        // Verify constraint still detects violations on the second connection
+        stat.execute("INSERT INTO FOO VALUES ('somethingElse')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('another')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // GROUP BY / HAVING subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, GRP INT)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_GRP CHECK ("
+                + "NOT EXISTS (SELECT GRP FROM FOO GROUP BY GRP HAVING COUNT(*) > 2))");
+        stat.execute("INSERT INTO FOO VALUES ('a', 1), ('b', 1)");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'c' WHERE NAME = 'a'");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('d', 1), ('e', 1)");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // ORDER BY subquery on non-indexed column
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, VAL VARCHAR)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_ORD CHECK ("
+                + "COALESCE((SELECT VAL FROM FOO ORDER BY VAL DESC FETCH FIRST 1 ROW ONLY), '') <> 'zzz')");
+        stat.execute("INSERT INTO FOO VALUES ('a', 'x'), ('b', 'y')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET VAL = 'w' WHERE NAME = 'a'");
+        stat.execute("INSERT INTO FOO VALUES ('z', 'zzz')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('q', 'a')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // UNION subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_UNION CHECK ("
+                + "NOT EXISTS (SELECT NAME FROM FOO WHERE NAME = 'x' "
+                + "UNION SELECT NAME FROM FOO WHERE NAME = 'y'))");
+        stat.execute("INSERT INTO FOO VALUES ('a'), ('b')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'c' WHERE NAME = 'a'");
+        stat.execute("INSERT INTO FOO VALUES ('x')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('d')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // View queried inside CHECK constraint subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE BAR(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("CREATE VIEW V_BAR AS SELECT NAME FROM BAR");
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_VIEW CHECK ("
+                + "NOT EXISTS (SELECT 1 FROM V_BAR WHERE NAME = 'x'))");
+        stat.execute("INSERT INTO BAR VALUES ('a')");
+        stat.execute("INSERT INTO FOO VALUES ('a')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.execute("INSERT INTO BAR VALUES ('b')");
+        stat.executeUpdate("UPDATE FOO SET NAME = 'b'");
+        stat.execute("INSERT INTO BAR VALUES ('x')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('c')");
+        stat.execute("DROP TABLE FOO");
+        stat.execute("DROP VIEW V_BAR");
+        stat.execute("DROP TABLE BAR");
+        otherConnection.close();
+
+        // Window function, ordered aggregate, and hypothetical-set aggregate in CHECK constraint
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, GRP INT, VAL VARCHAR)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_WIN CHECK ("
+                + "COALESCE((SELECT ROW_NUMBER() OVER (PARTITION BY GRP ORDER BY VAL) "
+                + "FROM FOO FETCH FIRST 1 ROW ONLY), 1) >= 1 "
+                + "AND COALESCE(CARDINALITY((SELECT ARRAY_AGG(VAL ORDER BY VAL) FROM FOO)), 0) < 10 "
+                + "AND COALESCE((SELECT RANK('m') WITHIN GROUP (ORDER BY VAL) FROM FOO), 1) >= 1)");
+        stat.execute("INSERT INTO FOO VALUES ('a', 1, 'y'), ('b', 1, 'x'), ('c', 2, 'z')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET VAL = 'w' WHERE NAME = 'a'");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // Domain CHECK constraint with subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE BAR(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("INSERT INTO BAR VALUES ('a')");
+        stat.execute("CREATE DOMAIN D_CHK AS VARCHAR CHECK ("
+                + "(SELECT COUNT(*) FROM BAR WHERE NAME = 'x') = 0)");
+        stat.execute("CREATE TABLE FOO(NAME D_CHK)");
+        stat.execute("INSERT INTO FOO VALUES ('a')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.execute("INSERT INTO BAR VALUES ('b')");
+        stat.executeUpdate("UPDATE FOO SET NAME = 'b'");
+        stat.execute("DROP TABLE FOO");
+        stat.execute("DROP DOMAIN D_CHK");
+        stat.execute("DROP TABLE BAR");
+        otherConnection.close();
     }
 
     private void testCheckConstraintErrorMessage() throws SQLException {

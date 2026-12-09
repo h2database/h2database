@@ -2456,15 +2456,31 @@ public final class Parser extends ParserBase {
 
     private Expression addJoinColumn(Expression on, TableFilter filter1, TableFilter filter2, Column column1,
             Column column2, boolean rightJoin) {
+        TableFilter valueFilter = filter1;
+        Column valueColumn = column1;
+        LinkedHashMap<Column, Column> commonJoinColumns = filter1.getCommonJoinColumns();
+        if (commonJoinColumns != null) {
+            Column replacement = commonJoinColumns.get(column1);
+            if (replacement != null && replacement != column1) {
+                /*
+                 * A common column of a previous converted RIGHT JOIN. Its
+                 * value comes from the replacement (right-side) filter.
+                 */
+                valueFilter = filter1.getCommonJoinColumnsFilter(column1);
+                valueColumn = replacement;
+            }
+        }
         if (rightJoin) {
             filter1.addCommonJoinColumns(column1, column2, filter2);
             filter2.addCommonJoinColumnToExclude(column2);
         } else {
-            filter1.addCommonJoinColumns(column1, column1, filter1);
+            if (valueColumn == column1) {
+                filter1.addCommonJoinColumns(column1, column1, filter1);
+            }
             filter2.addCommonJoinColumnToExclude(column2);
         }
-        Expression tableExpr = new ExpressionColumn(database, filter1.getSchemaName(), filter1.getTableAlias(),
-                filter1.getColumnName(column1));
+        Expression tableExpr = new ExpressionColumn(database, valueFilter.getSchemaName(),
+                valueFilter.getTableAlias(), valueFilter.getColumnName(valueColumn));
         Expression joinExpr = new ExpressionColumn(database, filter2.getSchemaName(), filter2.getTableAlias(),
                 filter2.getColumnName(column2));
         Expression equal = new Comparison(Comparison.EQUAL, tableExpr, joinExpr, false);

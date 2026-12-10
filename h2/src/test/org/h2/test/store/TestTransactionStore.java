@@ -70,6 +70,7 @@ public class TestTransactionStore extends TestBase {
         testDeadLock();
         testNoPageLeakOnCommittedRemoval();
         testLockTimeoutAfterRollbackToSavepoint();
+        testAutoCommitMemoryOverflow();
         testRollbackToSavepointDuringWait(false, true);
         testRollbackToSavepointDuringWait(true, true);
         testRollbackToSavepointDuringWait(false, false);
@@ -1152,5 +1153,28 @@ public class TestTransactionStore extends TestBase {
             }
         }
         return true;
+    }
+
+    private void testAutoCommitMemoryOverflow() {
+        String fileName = getBaseDir() + "/testAutoCommitMemoryOverflow.h3";
+        FileUtils.delete(fileName);
+
+        // 1 GiB (the size is in KB), so that 3 * autoCommitMemory overflows int
+        try (MVStore s = new MVStore.Builder().fileName(fileName)
+                .autoCommitBufferSize(1024 * 1024).open()) {
+            TransactionStore ts = new TransactionStore(s);
+            ts.init();
+            long before = s.getCurrentVersion();
+            for (int i = 0; i < 100; i++) {
+                Transaction t = ts.begin();
+                TransactionMap<Integer, String> map = t.openMap("data");
+                map.put(i, "x");
+                t.commit();
+            }
+            long saves = s.getCurrentVersion() - before;
+            // small transactions must not be stored one by one
+            assertTrue("saves: " + saves, saves < 10);
+        }
+        FileUtils.delete(fileName);
     }
 }

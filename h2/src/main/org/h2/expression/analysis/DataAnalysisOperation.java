@@ -495,6 +495,9 @@ public abstract class DataAnalysisOperation extends Expression {
             ArrayList<Value[]> orderedData = (ArrayList<Value[]>) data;
             int rowIdColumn = getNumExpressions();
             ArrayList<QueryOrderBy> orderBy = over.getOrderBy();
+            if (overOrderBySort != null) {
+                overOrderBySort.setSession(session);
+            }
             if (orderBy != null) {
                 rowIdColumn += orderBy.size();
                 orderedData.sort(overOrderBySort);

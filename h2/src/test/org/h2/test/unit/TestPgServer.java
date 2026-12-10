@@ -25,6 +25,7 @@ import java.sql.Statement;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDate;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TimeZone;
@@ -77,6 +78,7 @@ public class TestPgServer extends TestDb {
         testOtherPgClients();
         testArray();
         testMalformedMessageLength();
+        testDateBC();
     }
 
     private boolean getPgJdbcDriver() {
@@ -950,5 +952,41 @@ public class TestPgServer extends TestDb {
             assertEquals(-1, socket.getInputStream().read());
         }
     }
+
+    private void testDateBC() throws SQLException {
+        if (!getPgJdbcDriver()) {
+            return;
+        }
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Connection conn = DriverManager.getConnection(
+                "jdbc:postgresql://localhost:5535/pgserver", "sa", "sa");
+             Statement stat = conn.createStatement()) {
+            stat.execute("create table test(id int primary key, d date)");
+            LocalDate[] dates = { LocalDate.of(-43, 3, 15), LocalDate.of(0, 12, 31), LocalDate.of(1, 1, 1) };
+            String[] expected = { "-0043-03-15", "0000-12-31", "0001-01-01" };
+            try (PreparedStatement prep = conn.prepareStatement("insert into test values (?, ?)")) {
+                for (int i = 0; i < dates.length; i++) {
+                    prep.setInt(1, i + 1);
+                    prep.setObject(2, dates[i]);
+                    prep.executeUpdate();
+                }
+            }
+            try (ResultSet rs = stat.executeQuery("select cast(d as varchar) from test order by id")) {
+                for (String e : expected) {
+                    assertTrue(rs.next());
+                    assertEquals(e, rs.getString(1));
+                }
+                assertFalse(rs.next());
+            }
+            try (ResultSet rs = stat.executeQuery("select count(*) from test where d < date '0001-01-01'")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1));
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
 
 }

@@ -16,6 +16,11 @@ import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.Principal;
 import java.sql.Connection;
 import java.util.ArrayList;
@@ -87,6 +92,7 @@ public class TestWeb extends TestDb {
         testWebApp();
         testAdminSessionsEscaped();
         testIfExists();
+        testPropertiesFilePermissions();
 
         testSpecialAutoComplete();
     }
@@ -169,6 +175,28 @@ public class TestWeb extends TestDb {
             }
         } finally {
             server.stop();
+        }
+    }
+
+    private void testPropertiesFilePermissions() throws Exception {
+        String dir = getBaseDir() + "/webProperties";
+        FileUtils.deleteRecursive(dir, false);
+        FileUtils.createDirectories(dir);
+        String fileName = dir + "/" + Constants.SERVER_PROPERTIES_NAME;
+        Server server = Server.createWebServer("-webPort", "8182", "-properties", dir);
+        try {
+            WebServer webServer = (WebServer) server.getService();
+            ArrayList<String> commandHistory = new ArrayList<>();
+            commandHistory.add("SELECT 1");
+            webServer.saveCommandHistoryList(commandHistory);
+            assertTrue(FileUtils.exists(fileName));
+            Path path = Paths.get(FileUtils.toRealPath(fileName));
+            if (Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(path)));
+            }
+        } finally {
+            server.stop();
+            FileUtils.deleteRecursive(dir, false);
         }
     }
 

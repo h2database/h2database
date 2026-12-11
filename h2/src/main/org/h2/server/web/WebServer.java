@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.ZoneId;
@@ -22,6 +24,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
@@ -134,6 +137,9 @@ public class WebServer implements Service {
      * The session timeout (the default is 30 minutes).
      */
     private static final long SESSION_TIMEOUT = SysProperties.CONSOLE_TIMEOUT;
+
+    private static final Set<PosixFilePermission> OWNER_ONLY = EnumSet
+            .of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
 
 //    public static void main(String... args) throws IOException {
 //        String s = IOUtils.readStringAndClose(new java.io.FileReader(
@@ -804,10 +810,34 @@ public class WebServer implements Service {
                 }
             }
             if (!"null".equals(serverPropertiesDir)) {
-                OutputStream out = FileUtils.newOutputStream(
-                        serverPropertiesDir + "/" + Constants.SERVER_PROPERTIES_NAME, false);
+                String fileName = serverPropertiesDir + "/" + Constants.SERVER_PROPERTIES_NAME;
+                restrictToOwner(fileName);
+                OutputStream out = FileUtils.newOutputStream(fileName, false);
                 prop.store(out, "H2 Server Properties");
                 out.close();
+            }
+        } catch (Exception e) {
+            DbException.traceThrowable(e);
+        }
+    }
+
+    /**
+     * Create the properties file, if it does not exist yet, and take read and
+     * write permissions for everyone but its owner away from it. The file keeps
+     * the hash of the console administrator password and the command history,
+     * so other users of this machine must not be able to read it.
+     *
+     * @param fileName the name of the properties file
+     */
+    private static void restrictToOwner(String fileName) {
+        try {
+            if (!FileUtils.exists(fileName)) {
+                FileUtils.createDirectories(FileUtils.getParent(fileName));
+                FileUtils.createFile(fileName);
+            }
+            Path path = Paths.get(FileUtils.toRealPath(fileName));
+            if (Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)) {
+                Files.setPosixFilePermissions(path, OWNER_ONLY);
             }
         } catch (Exception e) {
             DbException.traceThrowable(e);

@@ -952,3 +952,50 @@ DROP TABLE TEST;
 
 SET MODE Regular;
 > ok
+
+-- MySQL and MariaDB allow UNSIGNED and SIGNED (with optional INTEGER / INT
+-- suffix) data types in cast specifications, they are parsed as BIGINT
+
+SELECT CAST('1' AS UNSIGNED);
+> exception UNKNOWN_DATA_TYPE_1
+
+SELECT CAST('1' AS SIGNED INTEGER);
+> exception SYNTAX_ERROR_2
+
+SET MODE MySQL;
+> ok
+
+SELECT CAST('1' AS UNSIGNED);
+>> 1
+
+SELECT CAST('2' AS UNSIGNED INTEGER);
+>> 2
+
+SELECT CAST('-1' AS SIGNED);
+>> -1
+
+SELECT CAST('-2' AS SIGNED INT);
+>> -2
+
+SELECT CAST('18446744073709551615' AS UNSIGNED);
+> exception DATA_CONVERSION_ERROR_1
+
+-- Standard cast specification still works
+
+SELECT CAST('3' AS BIGINT);
+>> 3
+
+SELECT CAST('4' AS UNSIGNED) + 1;
+>> 5
+
+SET MODE MariaDB;
+> ok
+
+SELECT CAST('5' AS UNSIGNED INTEGER);
+>> 5
+
+SELECT CAST('-6' AS SIGNED);
+>> -6
+
+SET MODE Regular;
+> ok

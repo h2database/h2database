@@ -5188,7 +5188,7 @@ public final class Parser extends ParserBase {
             read(OPEN_PAREN);
             Expression arg = readExpression();
             read(AS);
-            Column column = parseColumnWithType(null);
+            Column column = parseCastSpecificationType();
             Expression template = readIf("FORMAT") ? readExpression() : null;
             read(CLOSE_PAREN);
             r = new CastSpecification(arg, column, template);
@@ -5862,6 +5862,21 @@ public final class Parser extends ParserBase {
             return getColumnWithDomain(columnName, getSchema().getDomain(domainName));
         }
         return new Column(columnName, typeInfo);
+    }
+
+    private Column parseCastSpecificationType() {
+        if (database.getMode().allNumericTypesHavePrecision) {
+            // Support for MySQL and MariaDB: { UNSIGNED | SIGNED } [ INTEGER | INT ]
+            // cast specification data types. Just parse them as BIGINT, like the
+            // UNSIGNED suffix of regular numeric data types is parsed.
+            if (readIfCompat("UNSIGNED") || readIfCompat("SIGNED")) {
+                if (!readIfCompat("INTEGER")) {
+                    readIfCompat("INT");
+                }
+                return new Column(null, TypeInfo.TYPE_BIGINT);
+            }
+        }
+        return parseColumnWithType(null);
     }
 
     private TypeInfo parseDataType() {

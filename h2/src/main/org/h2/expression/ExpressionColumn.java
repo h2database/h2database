@@ -174,6 +174,15 @@ public final class ExpressionColumn extends Expression {
             }
         } else if (rowId) {
             builder.append(columnName);
+        } else if (!quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
+                StringUtils.toUpperEnglish(columnName), -1) != null) {
+            /*
+             * An unresolved bare reference to a compatibility datetime
+             * function such as SYSDATE must be written unquoted, otherwise
+             * it is read back as a quoted column name and cannot be
+             * resolved to the function any more.
+             */
+            builder.append(columnName);
         } else {
             ParserUtil.quoteIdentifier(builder, columnName, sqlFlags);
         }
@@ -474,7 +483,9 @@ public final class ExpressionColumn extends Expression {
             }
             return getTableFilter().isEvaluatable();
         case ExpressionVisitor.SET_MAX_DATA_MODIFICATION_ID:
-            visitor.addDataModificationId(column.getTable().getMaxDataModificationId());
+            if (column != null) {
+                visitor.addDataModificationId(column.getTable().getMaxDataModificationId());
+            }
             return true;
         case ExpressionVisitor.NOT_FROM_RESOLVER:
             return columnResolver != visitor.getResolver();

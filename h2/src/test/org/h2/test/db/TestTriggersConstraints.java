@@ -61,6 +61,7 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         testTriggers();
         testConstraints();
         testCheckConstraints();
+        testUniqueConstraintViolationMessage();
         testCheckConstraintErrorMessage();
         testMultiPartForeignKeys();
         testConcurrent();
@@ -714,6 +715,35 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         stat.execute("DROP DOMAIN D_CHK");
         stat.execute("DROP TABLE BAR");
         otherConnection.close();
+    }
+
+    private void testUniqueConstraintViolationMessage() throws SQLException {
+        Connection conn = getConnection("trigger");
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(A INT, B INT, CONSTRAINT UNIQUE_AB UNIQUE (A, B))");
+        stat.execute("INSERT INTO TEST VALUES (1, 2)");
+        try {
+            stat.execute("INSERT INTO TEST VALUES (1, 2)");
+        } catch (SQLException e) {
+            String message = e.getMessage();
+            // The name of the constraint is reported, not the name of its
+            // underlying index.
+            assertContains(message, "UNIQUE_AB UNIQUE ON PUBLIC.TEST");
+            assertFalse(message, message.contains(" INDEX "));
+        }
+        stat.execute("DROP TABLE TEST");
+        // An index that is not used by a constraint is still reported by its
+        // own name.
+        stat.execute("CREATE TABLE TEST(A INT)");
+        stat.execute("CREATE UNIQUE INDEX UNIQUE_IDX ON TEST(A)");
+        stat.execute("INSERT INTO TEST VALUES (1)");
+        try {
+            stat.execute("INSERT INTO TEST VALUES (1)");
+        } catch (SQLException e) {
+            assertContains(e.getMessage(), "UNIQUE_IDX ON PUBLIC.TEST");
+        }
+        stat.execute("DROP TABLE TEST");
+        conn.close();
     }
 
     private void testCheckConstraintErrorMessage() throws SQLException {

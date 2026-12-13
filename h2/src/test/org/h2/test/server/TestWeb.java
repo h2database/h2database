@@ -86,6 +86,7 @@ public class TestWeb extends TestDb {
         testManyParameters();
         testWebApp();
         testAdminSessionsEscaped();
+        testSessionValuesEscaped();
         testIfExists();
 
         testSpecialAutoComplete();
@@ -726,6 +727,56 @@ public class TestWeb extends TestDb {
             assertContains(result, "H2XSSUSER");
             assertTrue(result.indexOf("<H2XSSUSER>") < 0);
             client.get(url, "logout.do");
+        } finally {
+            server.shutdown();
+        }
+    }
+
+    private void testSessionValuesEscaped() throws Exception {
+        String breakout = "\"><h2xsstest>";
+        String hash = WebServer.encodeAdminPassword("1234567890AB");
+        Server server = new Server();
+        server.setOut(new PrintStream(new ByteArrayOutputStream()));
+        server.runTool("-ifNotExists", "-web", "-webPort", "8182",
+                "-properties", "null", "-webAdminPassword", hash);
+        try {
+            String url = "http://localhost:8182";
+            WebClient client = new WebClient();
+            String result = client.get(url);
+            client.readSessionId(result);
+            // the login form echoes the driver, URL and user of a failed
+            // connection test back into value attributes
+            result = client.get(url, "test.do?driver=" +
+                    StringUtils.urlEncode("org.h2.Driver" + breakout) +
+                    "&url=" + StringUtils.urlEncode("jdbc:h2:mem:" + breakout) +
+                    "&user=" + StringUtils.urlEncode("sa" + breakout) + "&password=");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            // and the user of a successful one
+            client.get(url, "login.do?driver=org.h2.Driver" +
+                    "&url=jdbc:h2:mem:testSessionValuesEscaped&user=" +
+                    StringUtils.urlEncode("sa" + breakout) + "&password=&name=_test_");
+            result = client.get(url, "login.jsp");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            client.get(url, "logout.do");
+
+            WebClient admin = new WebClient();
+            result = admin.get(url);
+            admin.readSessionId(result);
+            admin.get(url, "adminLogin.do?password=1234567890AB");
+            // the tool name is written both into the page and into an
+            // inline script string
+            result = admin.get(url, "tools.do?tool=" +
+                    StringUtils.urlEncode("Backup" + breakout) + "&args=");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            // the external names are echoed back into a value attribute
+            admin.get(url, "adminSave.do?port=8182&allowOthers=false&ssl=false" +
+                    "&webExternalNames=" + StringUtils.urlEncode("example.com" + breakout));
+            result = admin.get(url, "admin.do");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
         } finally {
             server.shutdown();
         }

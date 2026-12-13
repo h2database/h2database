@@ -860,7 +860,7 @@ public class WebServer implements Service {
         WebSession session = createNewSession("local");
         session.setShutdownServerOnDisconnect();
         session.setConnection(conn);
-        session.put("url", conn.getMetaData().getURL());
+        session.put("url", PageParser.escapeHtmlData(conn.getMetaData().getURL()));
         String s = (String) session.get("sessionId");
         return url + "/frame.jsp?jsessionid=" + s;
     }

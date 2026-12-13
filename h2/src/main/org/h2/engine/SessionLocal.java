@@ -178,6 +178,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private final ValueTimestampTimeZone sessionStart;
     private Instant commandStartOrEnd;
     private long statementModificationDataId;
+    private long statementSnapshotLogId;
     private ValueTimestampTimeZone currentTimestamp;
     private HashMap<String, Value> variables;
     private int queryTimeout;
@@ -1733,6 +1734,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             }
             statementModificationDataId = database.getModificationDataId();
             transaction.markStatementStart(maps);
+            statementSnapshotLogId = transaction.setSavepoint();
         }
         startStatement = -1;
         if (command != null) {
@@ -1802,6 +1804,22 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public long getStatementModificationDataId() {
         long id = statementModificationDataId;
         return id != 0L ? id : database.getModificationDataId();
+    }
+
+    /**
+     * Returns the undo log id of the current transaction, if the current
+     * statement sees all uncommitted changes of this transaction. The statement
+     * reads through a snapshot taken at its start, and doesn't see rows that
+     * the transaction changes after that. Row locks also advance the undo log
+     * id.
+     *
+     * @return the undo log id, which is 0 if the transaction has no uncommitted
+     *         changes, or -1 if the transaction has changed or locked rows
+     *         after the current statement took its snapshot
+     */
+    public long getOwnChangesLogId() {
+        long logId = getTransaction().setSavepoint();
+        return logId == statementSnapshotLogId ? logId : -1L;
     }
 
     /**

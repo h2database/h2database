@@ -2004,6 +2004,8 @@ public final class MVStore implements AutoCloseable {
          * <p>
          * When the value is set to 0 or lower, data is not automatically
          * stored.
+         * <p>
+         * Values above 102400 (100 MB) are rejected when teh store is opened.
          *
          * @param kb the write buffer size, in kilobytes
          * @return this

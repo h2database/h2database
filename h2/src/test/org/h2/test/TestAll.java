@@ -27,6 +27,7 @@ import org.h2.Driver;
 import org.h2.engine.Constants;
 import org.h2.security.CipherFactory;
 import org.h2.store.fs.FileUtils;
+import org.h2.store.fs.encrypt.TestFileEncrypt;
 import org.h2.store.fs.rec.FilePathRec;
 import org.h2.test.auth.TestAuthentication;
 import org.h2.test.bench.TestPerformance;
@@ -1003,6 +1004,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
         addTest(new TestMVStoreBenchmark());
         addTest(new TestMVStoreStopCompact());
         addTest(new TestMVStoreTool());
+        addTest(new TestFileEncrypt());
         addTest(new TestObjectDataType());
         addTest(new TestRandomMapOps());
         addTest(new TestSpinLock());

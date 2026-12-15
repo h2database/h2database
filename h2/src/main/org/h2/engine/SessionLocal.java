@@ -1002,6 +1002,34 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     }
 
     /**
+     * Keep the lock on the table across commits that nested statements
+     * perform. The table is removed from the list of locked tables without
+     * releasing the actual lock, so a commit issued by a nested statement of
+     * a DDL command does not release it. The caller must restore the table
+     * with {@link #restoreTableLock(Table)} before the current command
+     * finishes, but only if this method returned {@code true}.
+     *
+     * @param table the table whose lock should be kept
+     * @return whether the lock was registered and is kept
+     */
+    public boolean keepTableLock(Table table) {
+        return locks.remove(table);
+    }
+
+    /**
+     * Restore the lock on the table that was kept by
+     * {@link #keepTableLock(Table)}. The table is added to the list of locked
+     * tables again, so the next commit or rollback releases it.
+     *
+     * @param table the table whose lock should be restored
+     */
+    public void restoreTableLock(Table table) {
+        if (!locks.contains(table)) {
+            locks.add(table);
+        }
+    }
+
+    /**
      * Checks if table was updated within current transaction.
      *
      * @param table to check

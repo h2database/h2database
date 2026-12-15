@@ -335,6 +335,23 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         if (table.isTemporary()) {
             throw DbException.getUnsupportedException("TEMP TABLE");
         }
+        // The nested statements below commit the transaction of this session,
+        // and each such commit releases the locks of the session, including
+        // the exclusive lock on the source table taken in update(). Writers
+        // could then commit changes to the old table while it is being copied,
+        // and the DROP TABLE below would discard those changes. Keep the
+        // exclusive lock until all nested statements are done.
+        boolean locked = session.keepTableLock(table);
+        try {
+            copyData0(table, sequences, createConstraints);
+        } finally {
+            if (locked) {
+                session.restoreTableLock(table);
+            }
+        }
+    }
+
+    private void copyData0(Table table, ArrayList<Sequence> sequences, boolean createConstraints) {
         Database db = getDatabase();
         String baseName = table.getName();
         String tempName = db.getTempTableName(baseName, session);

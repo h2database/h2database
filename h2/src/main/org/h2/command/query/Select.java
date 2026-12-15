@@ -239,6 +239,14 @@ public class Select extends Query {
         return group;
     }
 
+    @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (groupData != null) {
+            groupData.setSession(currentSession);
+        }
+    }
+
     /**
      * Get the group data if there is currently a group-by active.
      *

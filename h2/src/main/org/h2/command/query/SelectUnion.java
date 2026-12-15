@@ -291,6 +291,13 @@ public class SelectUnion extends Query {
     }
 
     @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        left.setSession(currentSession);
+        right.setSession(currentSession);
+    }
+
+    @Override
     public ForUpdate getForUpdate() {
         return forUpdate;
     }

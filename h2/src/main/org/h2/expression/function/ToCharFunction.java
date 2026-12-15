@@ -528,9 +528,12 @@ public final class ToCharFunction extends FunctionN {
         String[][] result = NAMES;
         if (result == null) {
             result = new String[5][];
-            DateFormatSymbols dfs = DateFormatSymbols.getInstance();
+            Locale locale = Locale.getDefault(Locale.Category.FORMAT);
+            DateFormatSymbols dfs = DateFormatSymbols.getInstance(locale);
             result[MONTHS] = dfs.getMonths();
-            String[] months = dfs.getShortMonths();
+            // Oracle uses three letters in English, some English locales have longer names such as "Sept"
+            String[] months = (locale.getLanguage().equals("en") ? DateFormatSymbols.getInstance(Locale.ENGLISH)
+                    : dfs).getShortMonths();
             for (int i = 0; i < 12; i++) {
                 String month = months[i];
                 if (month.endsWith(".")) {

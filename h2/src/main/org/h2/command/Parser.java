@@ -1821,8 +1821,42 @@ public final class Parser extends ParserBase {
         if (alias != null) {
             tableFilter.setAlias(alias);
             ArrayList<String> derivedColumnNames = readDerivedColumnNames();
+            // A correlation name (and an optional derived column list) of a
+            // parenthesized joined table is an alias of the whole joined
+            // result.
+            boolean isJoinedTable = tableFilter.getJoin() != null || tableFilter.getNestedJoin() != null;
+            ArrayList<TableFilter> joinedTableFilters = null;
+            if (isJoinedTable) {
+                joinedTableFilters = Utils.newSmallArrayList();
+                tableFilter.visit(joinedTableFilters::add);
+                tableFilter.setJoinedTableFilters(joinedTableFilters.toArray(new TableFilter[0]));
+            }
             if (derivedColumnNames != null) {
-                tableFilter.setDerivedColumns(derivedColumnNames);
+                int count;
+                if (joinedTableFilters != null) {
+                    count = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        count += f.getTable().getColumns().length;
+                    }
+                } else {
+                    count = tableFilter.getTable().getColumns().length;
+                }
+                if (count != derivedColumnNames.size()) {
+                    throw DbException.get(ErrorCode.COLUMN_COUNT_DOES_NOT_MATCH);
+                }
+                if (isJoinedTable) {
+                    int offset = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        int n = f.getTable().getColumns().length;
+                        if (n > 0) {
+                            f.setDerivedColumns(
+                                    new ArrayList<>(derivedColumnNames.subList(offset, offset + n)));
+                            offset += n;
+                        }
+                    }
+                } else {
+                    tableFilter.setDerivedColumns(derivedColumnNames);
+                }
             }
         }
         return tableFilter;
@@ -5204,7 +5238,7 @@ public final class Parser extends ParserBase {
             read(OPEN_PAREN);
             Expression arg = readExpression();
             read(AS);
-            Column column = parseColumnWithType(null);
+            Column column = parseCastSpecificationType();
             Expression template = readIf("FORMAT") ? readExpression() : null;
             read(CLOSE_PAREN);
             r = new CastSpecification(arg, column, template);
@@ -5878,6 +5912,21 @@ public final class Parser extends ParserBase {
             return getColumnWithDomain(columnName, getSchema().getDomain(domainName));
         }
         return new Column(columnName, typeInfo);
+    }
+
+    private Column parseCastSpecificationType() {
+        if (database.getMode().allNumericTypesHavePrecision) {
+            // Support for MySQL and MariaDB: { UNSIGNED | SIGNED } [ INTEGER | INT ]
+            // cast specification data types. Just parse them as BIGINT, like the
+            // UNSIGNED suffix of regular numeric data types is parsed.
+            if (readIfCompat("UNSIGNED") || readIfCompat("SIGNED")) {
+                if (!readIfCompat("INTEGER")) {
+                    readIfCompat("INT");
+                }
+                return new Column(null, TypeInfo.TYPE_BIGINT);
+            }
+        }
+        return parseColumnWithType(null);
     }
 
     private TypeInfo parseDataType() {
@@ -8917,6 +8966,11 @@ public final class Parser extends ParserBase {
                 String indexName = readIdentifierWithSchema();
                 command.setIndex(getSchema().findIndex(session, indexName));
             }
+            if (database.getMode().indexDefinitionInCreateTable && readIfCompat("COMMENT")) {
+                // MySQL compatibility: index option COMMENT 'string'
+                readIf(IS);
+                comment = readString();
+            }
             break;
         case UNIQUE: {
             read();
@@ -8946,6 +9000,11 @@ public final class Parser extends ParserBase {
             }
             if (compatibility) {
                 readIfCompat(USING, "BTREE");
+                if (readIfCompat("COMMENT")) {
+                    // MySQL compatibility: index option COMMENT 'string'
+                    readIf(IS);
+                    comment = readString();
+                }
             }
             break;
         }

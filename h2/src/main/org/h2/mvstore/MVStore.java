@@ -154,6 +154,11 @@ public final class MVStore implements AutoCloseable {
      */
     static final long INITIAL_VERSION = -1;
 
+    /**
+     * the maximum auto-commit buffer size, in KB (100 MB).
+     */
+    static final int MAX_AUTO_COMMIT_BUFFER_SIZE_KB = 100 * 1024;
+
 
     /**
      * Lock which governs access to major store operations: store(), close(), ...
@@ -284,6 +289,9 @@ public final class MVStore implements AutoCloseable {
                 // 19 KB memory is about 1 KB storage
                 int kb = Math.max(1, Math.min(19, Utils.scaleForAvailableMemory(64))) * 1024;
                 kb = DataUtils.getConfigParam(config, "autoCommitBufferSize", kb);
+                DataUtils.checkArgument(kb <= MAX_AUTO_COMMIT_BUFFER_SIZE_KB,
+                        "autoCommitBufferSize {0} KB is too large, maximum is {1} KB",
+                        kb, MAX_AUTO_COMMIT_BUFFER_SIZE_KB);
                 autoCommitMemory = kb * 1024;
                 char[] encryptionKey = (char[]) config.remove("encryptionKey");
                 MVMap<String, String> metaMap = null;
@@ -1996,6 +2004,8 @@ public final class MVStore implements AutoCloseable {
          * <p>
          * When the value is set to 0 or lower, data is not automatically
          * stored.
+         * <p>
+         * Values above 102400 (100 MB) are rejected when teh store is opened.
          *
          * @param kb the write buffer size, in kilobytes
          * @return this

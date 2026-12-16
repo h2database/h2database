@@ -106,6 +106,7 @@ public class TestFunctions extends TestDb implements AggregateFunction {
             SessionLocal session = (SessionLocal) conn.getSession();
             testToDate(session);
             testToDateException(session);
+            testShortMonthsInEnglishLocales(session);
             conn.close();
         }
         testVersion();
@@ -1222,6 +1223,27 @@ public class TestFunctions extends TestDb implements AggregateFunction {
                 () -> ToDateParser.toDate(session, "1979-ThisWillFail-12", "YYYY-MM-DD"));
         assertThrows(ErrorCode.INVALID_TO_DATE_FORMAT, //
                 () -> ToDateParser.toDate(session, "1-DEC-0000", "DD-MON-RRRR"));
+    }
+
+    private void testShortMonthsInEnglishLocales(SessionLocal session) {
+        Locale old = Locale.getDefault();
+        try {
+            for (String tag : new String[] { "en-GB", "en-AU" }) {
+                Locale.setDefault(Locale.forLanguageTag(tag));
+                ToCharFunction.clearNames();
+                assertEquals(ValueTimestamp.parse("2021-09-27", null),
+                        ToDateParser.toDate(session, "27-SEP-21", "DD-MON-RR"));
+                assertEquals(ValueTimestamp.parse("2021-06-15", null),
+                        ToDateParser.toDate(session, "15-JUN-2021", "DD-MON-YYYY"));
+                assertEquals("27-SEP-2021", ToCharFunction.toCharDateTime(session,
+                        ValueTimestamp.parse("2021-09-27", null), "DD-MON-YYYY", null));
+                assertEquals("15-Jun-2021", ToCharFunction.toCharDateTime(session,
+                        ValueTimestamp.parse("2021-06-15", null), "DD-Mon-YYYY", null));
+            }
+        } finally {
+            Locale.setDefault(old);
+            ToCharFunction.clearNames();
+        }
     }
 
     private void testToDate(SessionLocal session) {

@@ -22,6 +22,9 @@ Change Log
 <h2>Next Version (unreleased)</h2>
 <ul>
     <li>INTERSECT returns duplicate rows when the right query has FETCH, OFFSET or DISTINCT ON</li>
+    <li>JOIN ... USING or NATURAL JOIN on a common column of a previous RIGHT JOIN compares the column
+    of the wrong table</li>
+    <li>Issue #4471: Self-referencing foreign keys are not updated when multiple primary keys change</li>
     <li>Issue #3721: TO_DATE and TO_CHAR with MON use longer abbreviated month names such as SEPT in some English locales</li>
     <li>Issue #4618: Synonyms: SELECT rejects the table name as column qualifier, UPDATE and DELETE reject the synonym name</li>
     <li>Issue #4129: OR comparisons between boolean and numeric values fail in compatibility modes</li>

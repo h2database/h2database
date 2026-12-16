@@ -177,7 +177,7 @@ public final class Transaction {
      */
     private final Map<Integer, TransactionMap<?,?>> transactionMaps = new HashMap<>();
 
-    private long statementId;
+    private int statementId;
 
     /**
      * The current isolation level.
@@ -397,7 +397,7 @@ public final class Transaction {
             snapshots.add(openMapX(map).saveStatementSnapshot());
         }
         RootReference<Long, Record<?, ?>>[] savedUndoLogRootReferences = undoLogRootReferences;
-        long savedStatementId = statementId;
+        int savedStatementId = statementId;
         try {
             VersionedBitSet committingTransactions;
             do {

@@ -382,6 +382,7 @@ import org.h2.table.RangeTable;
 import org.h2.table.ShadowTable;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableView;
 import org.h2.util.IntervalUtils;
 import org.h2.util.ParserUtil;
@@ -430,6 +431,12 @@ public final class Parser extends ParserBase {
     private Prepared currentPrepared;
     private Select currentSelect;
     private String schemaName;
+    /**
+     * The synonym the table returned by the last call of
+     * {@link #readTableOrView(String, boolean)} was found through, or
+     * {@code null}.
+     */
+    private TableSynonym lastTableSynonym;
     private boolean rightsChecked;
     private boolean recompileAlways;
     private int orderInFrom;
@@ -1076,7 +1083,11 @@ public final class Parser extends ParserBase {
     }
 
     private TableFilter readSimpleTableFilter() {
-        return new TableFilter(session, readTableOrView(), readFromAlias(null), rightsChecked, currentSelect, 0, null);
+        Table table = readTableOrView();
+        TableFilter filter = new TableFilter(session, table, readFromAlias(null), rightsChecked, currentSelect, 0,
+                null);
+        filter.setSynonym(lastTableSynonym);
+        return filter;
     }
 
     private Delete parseDelete(int start) {
@@ -1425,11 +1436,13 @@ public final class Parser extends ParserBase {
     private Prepared parseMerge(int start) {
         read("INTO");
         Table table = readTableOrView();
+        TableSynonym synonym = lastTableSynonym;
         if (database.getMode().discardWithTableHints) {
             discardWithTableHints();
         }
         TableFilter targetTableFilter =
                 new TableFilter(session, table, readFromAlias(null), rightsChecked, currentSelect, 0, null);
+        targetTableFilter.setSynonym(synonym);
         if (readIf(USING)) {
             return parseMergeUsing(targetTableFilter, start);
         }
@@ -1709,6 +1722,7 @@ public final class Parser extends ParserBase {
     private TableFilter readTablePrimary() {
         Table table;
         String alias = null;
+        TableSynonym synonym = null;
         label: if (readIf(OPEN_PAREN)) {
             if (isDerivedTable()) {
                 // Derived table
@@ -1780,11 +1794,8 @@ public final class Parser extends ParserBase {
                     table = new FunctionTable(mainSchema, session, readTableFunction(tableName, schema));
                 }
             } else {
-                boolean isSynonym = isTableSynonym(tableName, schema);
                 table = readTableOrView(tableName, /*resolveMaterializedView*/true);
-                if (isSynonym) {
-                    alias = tableName;
-                }
+                synonym = lastTableSynonym;
             }
         }
         ArrayList<String> derivedColumnNames = null;
@@ -1800,7 +1811,9 @@ public final class Parser extends ParserBase {
                 }
             }
         }
-        return buildTableFilter(table, alias, derivedColumnNames, indexHints);
+        TableFilter filter = buildTableFilter(table, alias, derivedColumnNames, indexHints);
+        filter.setSynonym(synonym);
+        return filter;
     }
 
     private TableFilter readCorrelation(TableFilter tableFilter) {
@@ -5175,7 +5188,7 @@ public final class Parser extends ParserBase {
             read(OPEN_PAREN);
             Expression arg = readExpression();
             read(AS);
-            Column column = parseColumnWithType(null);
+            Column column = parseCastSpecificationType();
             Expression template = readIf("FORMAT") ? readExpression() : null;
             read(CLOSE_PAREN);
             r = new CastSpecification(arg, column, template);
@@ -5849,6 +5862,21 @@ public final class Parser extends ParserBase {
             return getColumnWithDomain(columnName, getSchema().getDomain(domainName));
         }
         return new Column(columnName, typeInfo);
+    }
+
+    private Column parseCastSpecificationType() {
+        if (database.getMode().allNumericTypesHavePrecision) {
+            // Support for MySQL and MariaDB: { UNSIGNED | SIGNED } [ INTEGER | INT ]
+            // cast specification data types. Just parse them as BIGINT, like the
+            // UNSIGNED suffix of regular numeric data types is parsed.
+            if (readIfCompat("UNSIGNED") || readIfCompat("SIGNED")) {
+                if (!readIfCompat("INTEGER")) {
+                    readIfCompat("INT");
+                }
+                return new Column(null, TypeInfo.TYPE_BIGINT);
+            }
+        }
+        return parseColumnWithType(null);
     }
 
     private TypeInfo parseDataType() {
@@ -8093,14 +8121,15 @@ public final class Parser extends ParserBase {
     }
 
     private Table readTableOrView(String tableName, boolean resolveMaterializedView) {
+        lastTableSynonym = null;
         if (schemaName != null) {
-            Table table = getSchema().resolveTableOrView(session, tableName, resolveMaterializedView);
+            Table table = resolveTableOrView(getSchema(), tableName, resolveMaterializedView);
             if (table != null) {
                 return table;
             }
         } else {
-            Table table = database.getSchema(session.getCurrentSchemaName())
-                    .resolveTableOrView(session, tableName, resolveMaterializedView);
+            Table table = resolveTableOrView(database.getSchema(session.getCurrentSchemaName()), tableName,
+                    resolveMaterializedView);
             if (table != null) {
                 return table;
             }
@@ -8111,8 +8140,7 @@ public final class Parser extends ParserBase {
             String[] schemaNames = session.getSchemaSearchPath();
             if (schemaNames != null) {
                 for (String name : schemaNames) {
-                    Schema s = database.getSchema(name);
-                    table = s.resolveTableOrView(session, tableName, resolveMaterializedView);
+                    table = resolveTableOrView(database.getSchema(name), tableName, resolveMaterializedView);
                     if (table != null) {
                         return table;
                     }
@@ -8126,38 +8154,19 @@ public final class Parser extends ParserBase {
         throw getTableOrViewNotFoundDbException(tableName);
     }
 
-
-    private boolean isTableSynonym(String tableName, Schema schema) {
-        if (schema != null) {
-            return schema.findTableOrView(session, tableName) == null
-                    && schema.getSynonym(tableName) != null;
-        }
-
-        Schema currentSchema = database.getSchema(session.getCurrentSchemaName());
-        if (currentSchema.findTableOrView(session, tableName) != null) {
-            return false;
-        }
-        if (currentSchema.getSynonym(tableName) != null) {
-            return true;
-        }
-
-        if (getWithSubquery(tableName) != null) {
-            return false;
-        }
-
-        String[] schemaNames = session.getSchemaSearchPath();
-        if (schemaNames != null) {
-            for (String name : schemaNames) {
-                Schema s = database.getSchema(name);
-                if (s.findTableOrView(session, tableName) != null) {
-                    return false;
-                }
-                if (s.getSynonym(tableName) != null) {
-                    return true;
-                }
+    /**
+     * Resolves a table or view in the specified schema and remembers the
+     * synonym it was found through, if any, in {@link #lastTableSynonym}.
+     */
+    private Table resolveTableOrView(Schema schema, String tableName, boolean resolveMaterializedView) {
+        Table table = schema.resolveTableOrView(session, tableName, resolveMaterializedView);
+        if (table != null) {
+            TableSynonym synonym = schema.getSynonym(tableName);
+            if (synonym != null && schema.findTableOrView(session, tableName) == null) {
+                lastTableSynonym = synonym;
             }
         }
-        return false;
+        return table;
     }
 
     private Table getWithSubquery(String name) {

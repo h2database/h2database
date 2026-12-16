@@ -69,6 +69,11 @@ public class TableFilter implements ColumnResolver {
     private final Table table;
     private final Select select;
     private String alias;
+
+    /**
+     * The synonym the table was referenced through, or {@code null}.
+     */
+    private TableSynonym synonym;
     private Index index;
     private final IndexHints indexHints;
     private int[] masks;
@@ -599,7 +604,45 @@ public class TableFilter implements ColumnResolver {
         if (alias != null) {
             return alias;
         }
+        if (synonym != null) {
+            return synonym.getName();
+        }
         return table.getName();
+    }
+
+    /**
+     * Set the synonym the table was referenced through.
+     *
+     * @param synonym the synonym, or {@code null}
+     */
+    public void setSynonym(TableSynonym synonym) {
+        this.synonym = synonym;
+    }
+
+    /**
+     * Returns the synonym the table was referenced through, if it is not
+     * hidden by an alias.
+     *
+     * @return the synonym, or {@code null}
+     */
+    public TableSynonym getSynonym() {
+        return alias == null ? synonym : null;
+    }
+
+    /**
+     * Returns whether the specified qualifiers name the table of this filter
+     * when it was referenced through a synonym without an alias. Such column
+     * references are also accepted, but references with the synonym name
+     * take precedence.
+     *
+     * @param database the database
+     * @param schemaName the schema name, or {@code null}
+     * @param tableName the table name
+     * @return whether the qualifiers name the table behind the synonym
+     */
+    public boolean isSynonymTarget(Database database, String schemaName, String tableName) {
+        return alias == null && synonym != null && database.equalsIdentifiers(tableName, table.getName())
+                && (schemaName == null || database.equalsIdentifiers(schemaName, table.getSchema().getName()));
     }
 
     /**
@@ -802,7 +845,10 @@ public class TableFilter implements ColumnResolver {
         if (table instanceof TableView && ((TableView) table).isInvalid()) {
             throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, table.getName(), "not compiled");
         }
-        if (alias != null) {
+        if (alias == null && synonym != null) {
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, synonym.getName(), sqlFlags);
+        } else if (alias != null) {
             builder.append(' ');
             ParserUtil.quoteIdentifier(builder, alias, sqlFlags);
             if (derivedColumnMap != null) {
@@ -999,7 +1045,7 @@ public class TableFilter implements ColumnResolver {
     @Override
     public String getSchemaName() {
         if (alias == null && !(table instanceof VirtualTable)) {
-            return table.getSchema().getName();
+            return (synonym != null ? synonym.getSchema() : table.getSchema()).getName();
         }
         return null;
     }

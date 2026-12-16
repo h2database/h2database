@@ -98,6 +98,37 @@ public final class PgServerThread implements Runnable {
         return new StringBuilder(length).append(prefix).append(value, 4, length).toString();
     }
 
+    /**
+     * Converts a PostgreSQL DATE text to a string H2 can parse. A trailing " BC"
+     * is converted to H2's proleptic year.
+     *
+     * @param pgDate the date text sent by the client
+     * @return the date text for h2
+     */
+    private static String convertPgDate(String pgDate) {
+        boolean isBCDate = pgDate.endsWith(" BC");
+        int idx = pgDate.indexOf(' ');
+        if (idx > 0) {
+            pgDate = pgDate.substring(0, idx);
+        }
+
+        if (isBCDate) {
+            int dashIndex = pgDate.indexOf('-');
+            if (dashIndex > 0) {
+                String yearText = pgDate.substring(0, dashIndex);
+                String rest = pgDate.substring(dashIndex);
+
+                int year = 1 - Integer.parseInt(yearText);
+
+                String newYearText = String.format("%05d", year);
+
+                pgDate = newYearText + rest;
+            }
+        }
+
+        return pgDate;
+    }
+
     private final PgServer server;
     private Socket socket;
     private SessionLocal session;
@@ -865,11 +896,7 @@ public final class PgServerThread implements Runnable {
             String str = new String(data, getEncoding());
             switch (pgType) {
             case PgServer.PG_TYPE_DATE: {
-                // Strip timezone offset
-                int idx = str.indexOf(' ');
-                if (idx > 0) {
-                    str = str.substring(0, idx);
-                }
+                str = convertPgDate(str);
                 break;
             }
             case PgServer.PG_TYPE_TIME: {

@@ -8950,6 +8950,11 @@ public final class Parser extends ParserBase {
                 String indexName = readIdentifierWithSchema();
                 command.setIndex(getSchema().findIndex(session, indexName));
             }
+            if (database.getMode().indexDefinitionInCreateTable && readIfCompat("COMMENT")) {
+                // MySQL compatibility: index option COMMENT 'string'
+                readIf(IS);
+                comment = readString();
+            }
             break;
         case UNIQUE: {
             read();
@@ -8979,6 +8984,11 @@ public final class Parser extends ParserBase {
             }
             if (compatibility) {
                 readIfCompat(USING, "BTREE");
+                if (readIfCompat("COMMENT")) {
+                    // MySQL compatibility: index option COMMENT 'string'
+                    readIf(IS);
+                    comment = readString();
+                }
             }
             break;
         }

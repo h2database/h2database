@@ -304,6 +304,12 @@ public final class PgServerThread implements Runnable {
                         this.userName = value;
                         break;
                     case "database":
+                        if (value.indexOf(';') >= 0) {
+                            // the name is appended to the JDBC URL prefix, so a
+                            // ';' would turn the rest of it into connection
+                            // settings of this client's choosing
+                            throw DbException.get(ErrorCode.INVALID_VALUE_2, value, "database");
+                        }
                         this.databaseName = server.checkKeyAndGetDatabaseName(value);
                         break;
                     case "client_encoding":

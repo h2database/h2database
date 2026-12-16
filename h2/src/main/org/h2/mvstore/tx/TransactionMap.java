@@ -542,6 +542,30 @@ public final class TransactionMap<K, V> extends AbstractMap<K,V> {
         }
     }
 
+    StatementSnapshot saveStatementSnapshot() {
+        return new StatementSnapshot();
+    }
+
+    void refreshStatementSnapshot(long[] committingTransactions) {
+        statementSnapshot = new Snapshot<>(map.flushAndGetRoot(), committingTransactions);
+        if (transaction.allowNonRepeatableRead()) {
+            snapshot = statementSnapshot;
+        }
+    }
+
+    final class StatementSnapshot {
+        private final Snapshot<K, VersionedValue<V>> savedSnapshot = snapshot;
+        private final Snapshot<K, VersionedValue<V>> savedStatementSnapshot = statementSnapshot;
+
+        void restore() {
+            // A repeatable snapshot first acquired by the action belongs to the transaction.
+            if (transaction.allowNonRepeatableRead() || savedSnapshot != null) {
+                snapshot = savedSnapshot;
+            }
+            statementSnapshot = savedStatementSnapshot;
+        }
+    }
+
     /**
      * Create a new snapshot for this map.
      *

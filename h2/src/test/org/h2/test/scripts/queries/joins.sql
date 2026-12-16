@@ -1,4 +1,4 @@
--- Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+-- Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
 -- and the EPL 1.0 (https://h2database.com/html/license.html).
 -- Initial Developer: H2 Group
 --
@@ -601,7 +601,7 @@ select * from customer c natural join invoice i natural join INVOICE_LINE l;
 > rows: 2
 
 explain select * from customer c natural join invoice i natural join INVOICE_LINE l;
->> SELECT "C"."CUSTOMERID", "C"."CUSTOMER_NAME", "I"."INVOICEID", "I"."INVOICE_TEXT", "L"."LINE_ID", "L"."LINE_TEXT" FROM "PUBLIC"."INVOICE" "I" /* PUBLIC.INVOICE.tableScan */ INNER JOIN "PUBLIC"."INVOICE_LINE" "L" /* PUBLIC.INVOICE_LINE.tableScan */ ON 1=1 /* WHERE (I.CUSTOMERID = L.CUSTOMERID) AND (I.INVOICEID = L.INVOICEID) */ INNER JOIN "PUBLIC"."CUSTOMER" "C" /* PUBLIC.CUSTOMER.tableScan */ ON 1=1 WHERE ("C"."CUSTOMERID" = "I"."CUSTOMERID") AND ("I"."CUSTOMERID" = "L"."CUSTOMERID") AND ("I"."INVOICEID" = "L"."INVOICEID")
+>> SELECT "C"."CUSTOMERID", "C"."CUSTOMER_NAME", "I"."INVOICEID", "I"."INVOICE_TEXT", "L"."LINE_ID", "L"."LINE_TEXT" FROM "PUBLIC"."INVOICE" "I" /* PUBLIC.INVOICE.tableScan */ INNER JOIN "PUBLIC"."INVOICE_LINE" "L" /* PUBLIC.INVOICE_LINE.tableScan */ ON 1=1 /* WHERE I.INVOICEID = L.INVOICEID */ INNER JOIN "PUBLIC"."CUSTOMER" "C" /* PUBLIC.CUSTOMER.tableScan */ ON 1=1 WHERE ("C"."CUSTOMERID" = "I"."CUSTOMERID") AND ("C"."CUSTOMERID" = "L"."CUSTOMERID") AND ("I"."INVOICEID" = "L"."INVOICEID")
 
 select c.*, i.*, l.* from customer c natural join invoice i natural join INVOICE_LINE l;
 > CUSTOMERID CUSTOMER_NAME CUSTOMERID INVOICEID INVOICE_TEXT LINE_ID INVOICEID CUSTOMERID LINE_TEXT
@@ -611,7 +611,7 @@ select c.*, i.*, l.* from customer c natural join invoice i natural join INVOICE
 > rows: 2
 
 explain select c.*, i.*, l.* from customer c natural join invoice i natural join INVOICE_LINE l;
->> SELECT "C"."CUSTOMERID", "C"."CUSTOMER_NAME", "I"."CUSTOMERID", "I"."INVOICEID", "I"."INVOICE_TEXT", "L"."LINE_ID", "L"."INVOICEID", "L"."CUSTOMERID", "L"."LINE_TEXT" FROM "PUBLIC"."INVOICE" "I" /* PUBLIC.INVOICE.tableScan */ INNER JOIN "PUBLIC"."INVOICE_LINE" "L" /* PUBLIC.INVOICE_LINE.tableScan */ ON 1=1 /* WHERE (I.CUSTOMERID = L.CUSTOMERID) AND (I.INVOICEID = L.INVOICEID) */ INNER JOIN "PUBLIC"."CUSTOMER" "C" /* PUBLIC.CUSTOMER.tableScan */ ON 1=1 WHERE ("C"."CUSTOMERID" = "I"."CUSTOMERID") AND ("I"."CUSTOMERID" = "L"."CUSTOMERID") AND ("I"."INVOICEID" = "L"."INVOICEID")
+>> SELECT "C"."CUSTOMERID", "C"."CUSTOMER_NAME", "I"."CUSTOMERID", "I"."INVOICEID", "I"."INVOICE_TEXT", "L"."LINE_ID", "L"."INVOICEID", "L"."CUSTOMERID", "L"."LINE_TEXT" FROM "PUBLIC"."INVOICE" "I" /* PUBLIC.INVOICE.tableScan */ INNER JOIN "PUBLIC"."INVOICE_LINE" "L" /* PUBLIC.INVOICE_LINE.tableScan */ ON 1=1 /* WHERE I.INVOICEID = L.INVOICEID */ INNER JOIN "PUBLIC"."CUSTOMER" "C" /* PUBLIC.CUSTOMER.tableScan */ ON 1=1 WHERE ("C"."CUSTOMERID" = "I"."CUSTOMERID") AND ("C"."CUSTOMERID" = "L"."CUSTOMERID") AND ("I"."INVOICEID" = "L"."INVOICEID")
 
 drop table customer;
 > ok
@@ -878,7 +878,228 @@ SELECT * FROM T1 INNER JOIN T2 USING (B, A);
 > 6 6
 > rows: 1
 
+-- Unqualified references to common columns of JOIN ... USING and NATURAL JOIN
+
+SELECT A, T1.B, T2.B FROM T1 INNER JOIN T2 USING (A);
+> A B  B
+> - -- ---
+> 1 10 100
+> 2 20 200
+> 6 6  6
+> rows: 3
+
+SELECT A FROM T1 LEFT JOIN T2 USING (A) ORDER BY A;
+> A
+> -
+> 1
+> 2
+> 4
+> 6
+> 7
+> rows (ordered): 5
+
+SELECT A, T2.B FROM T1 RIGHT JOIN T2 USING (A) ORDER BY A;
+> A B
+> - ---
+> 1 100
+> 2 200
+> 5 500
+> 6 6
+> 8 7
+> rows (ordered): 5
+
+SELECT A, T1.B FROM T1 JOIN T2 USING (A) WHERE A > 1 ORDER BY A;
+> A B
+> - --
+> 2 20
+> 6 6
+> rows (ordered): 2
+
+SELECT A, B FROM T1 NATURAL JOIN T2;
+> A B
+> - -
+> 6 6
+> rows: 1
+
+-- Common column in a derived table must stay unambiguous when the derived
+-- table is parsed again during optimization
+
+SELECT T3.A, D.B FROM T1 T3 LEFT JOIN (SELECT A, T1.B FROM T1 JOIN T2 USING (A)) D ON T3.A = D.A ORDER BY T3.A;
+> A B
+> - ----
+> 1 10
+> 2 20
+> 4 null
+> 6 6
+> 7 null
+> rows (ordered): 5
+
+-- NATURAL INNER, LEFT and RIGHT joins (common columns are A and B)
+
+SELECT A, B FROM T1 NATURAL INNER JOIN T2;
+> A B
+> - -
+> 6 6
+> rows: 1
+
+SELECT A, B FROM T1 NATURAL LEFT JOIN T2 ORDER BY A;
+> A B
+> - --
+> 1 10
+> 2 20
+> 4 40
+> 6 6
+> 7 7
+> rows (ordered): 5
+
+SELECT * FROM T1 NATURAL LEFT OUTER JOIN T2 ORDER BY A;
+> A B
+> - --
+> 1 10
+> 2 20
+> 4 40
+> 6 6
+> 7 7
+> rows (ordered): 5
+
+SELECT A, B FROM T1 NATURAL RIGHT JOIN T2 ORDER BY A;
+> A B
+> - ---
+> 1 100
+> 2 200
+> 5 500
+> 6 6
+> 8 7
+> rows (ordered): 5
+
+SELECT * FROM T1 NATURAL RIGHT OUTER JOIN T2 ORDER BY A;
+> A B
+> - ---
+> 1 100
+> 2 200
+> 5 500
+> 6 6
+> 8 7
+> rows (ordered): 5
+
+SELECT * FROM T1 NATURAL FULL JOIN T2;
+> exception SYNTAX_ERROR_1
+
 DROP TABLE T1, T2;
+> ok
+
+-- USING columns must be resolved against the whole left join chain
+
+CREATE TABLE TA(A INT) AS VALUES 1, 3;
+> ok
+
+CREATE TABLE TB(B INT) AS VALUES 2, 4;
+> ok
+
+CREATE TABLE TC(A INT, B INT) AS VALUES (1, 2), (3, 4), (5, 6);
+> ok
+
+CREATE TABLE TD(A INT, C INT) AS VALUES (1, 7);
+> ok
+
+SELECT A, B FROM TA JOIN TC USING (A) JOIN TB USING (B) ORDER BY A;
+> A B
+> - -
+> 1 2
+> 3 4
+> rows (ordered): 2
+
+SELECT * FROM TA JOIN TC USING (A) JOIN TB USING (B) ORDER BY A;
+> A B
+> - -
+> 1 2
+> 3 4
+> rows (ordered): 2
+
+SELECT C FROM (TA JOIN TC USING (A)) JOIN TD USING (A);
+>> 7
+
+-- A is merged by the first USING and stays visible for the second one
+SELECT A, C FROM TA JOIN TC USING (A) JOIN TD USING (A);
+> A C
+> - -
+> 1 7
+> rows: 1
+
+-- A exists unmerged in both TA and TD
+SELECT * FROM TA CROSS JOIN TD JOIN TC USING (A);
+> exception AMBIGUOUS_COLUMN_NAME_1
+
+SELECT * FROM TA JOIN TB USING (Z);
+> exception COLUMN_NOT_FOUND_1
+
+-- NATURAL JOIN matches common columns of the whole left join chain:
+-- TC shares A with TA and B with TB
+
+SELECT A, B FROM TA NATURAL JOIN TB NATURAL JOIN TC ORDER BY A;
+> A B
+> - -
+> 1 2
+> 3 4
+> rows (ordered): 2
+
+-- A is merged by the first NATURAL JOIN and stays visible for the second one
+SELECT A, C FROM TA NATURAL JOIN TC NATURAL JOIN TD;
+> A C
+> - -
+> 1 7
+> rows: 1
+
+-- A exists unmerged in both TA and TD
+SELECT * FROM TA CROSS JOIN TD NATURAL JOIN TC;
+> exception AMBIGUOUS_COLUMN_NAME_1
+
+DROP TABLE TA, TB, TC, TD;
+> ok
+
+-- RIGHT JOIN common columns of a table that already has common columns of a previous join
+
+CREATE TABLE TA(ID INT, K INT, X INT) AS VALUES (1, 5, 10), (2, 6, 20);
+> ok
+
+CREATE TABLE TB(K INT, Y INT) AS VALUES (5, 500);
+> ok
+
+CREATE TABLE TC(Z VARCHAR, ID INT) AS VALUES ('c1', 1), ('c3', 3);
+> ok
+
+CREATE TABLE TD(K INT, W INT) AS VALUES (6, 600), (7, 700);
+> ok
+
+SELECT ID, K, Z FROM TA LEFT JOIN TB USING (K) RIGHT JOIN TC USING (ID) ORDER BY Z;
+> ID K    Z
+> -- ---- --
+> 1  5    c1
+> 3  null c3
+> rows (ordered): 2
+
+SELECT * FROM TA LEFT JOIN TB USING (K) RIGHT JOIN TC USING (ID) ORDER BY Z;
+> K    ID X    Y    Z
+> ---- -- ---- ---- --
+> 5    1  10   500  c1
+> null 3  null null c3
+> rows (ordered): 2
+
+SELECT ID, K, Z FROM TA NATURAL LEFT JOIN TB NATURAL RIGHT JOIN TC ORDER BY Z;
+> ID K    Z
+> -- ---- --
+> 1  5    c1
+> 3  null c3
+> rows (ordered): 2
+
+SELECT ID, K, Z, W FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (K) ORDER BY W;
+> ID   K Z    W
+> ---- - ---- ---
+> null 6 null 600
+> null 7 null 700
+> rows (ordered): 2
+
+DROP TABLE TA, TB, TC, TD;
 > ok
 
 SELECT *
@@ -1096,3 +1317,107 @@ FROM A;
 > - ------------------------------------------------------------------------
 > 1 1
 > rows: 1
+
+-- Duplicate table aliases in the same FROM clause
+
+CREATE TABLE A(ID1 INT PRIMARY KEY);
+> ok
+
+CREATE TABLE B(ID2 INT PRIMARY KEY);
+> ok
+
+SELECT * FROM A C JOIN B C;
+> exception DUPLICATE_TABLE_ALIAS_1
+
+SELECT * FROM A C, B c;
+> exception DUPLICATE_TABLE_ALIAS_1
+
+SELECT * FROM A C LEFT JOIN B C ON TRUE;
+> exception DUPLICATE_TABLE_ALIAS_1
+
+SELECT * FROM A C CROSS JOIN (A D JOIN B C ON TRUE);
+> exception DUPLICATE_TABLE_ALIAS_1
+
+SELECT * FROM A, B A;
+> exception DUPLICATE_TABLE_ALIAS_1
+
+SELECT * FROM A, A A;
+> exception DUPLICATE_TABLE_ALIAS_1
+
+-- Different aliases, the same alias in different query levels, and the same table name in different schemas
+
+SELECT * FROM A C JOIN A D;
+> ID1 ID1
+> --- ---
+> rows: 0
+
+SELECT * FROM A WHERE EXISTS (SELECT * FROM B A);
+> ID1
+> ---
+> rows: 0
+
+CREATE SCHEMA S1;
+> ok
+
+CREATE SCHEMA S2;
+> ok
+
+CREATE TABLE S1.T(ID INT);
+> ok
+
+CREATE TABLE S2.T(ID INT);
+> ok
+
+SELECT COUNT(*) FROM S1.T, S2.T;
+>> 0
+
+DROP SCHEMA S1 CASCADE;
+> ok
+
+DROP SCHEMA S2 CASCADE;
+> ok
+
+DROP TABLE A, B;
+> ok
+
+CREATE TABLE A(A INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+CREATE TABLE B(B INT) AS SELECT 1;
+> ok
+
+-- A correlation name of a parenthesized joined table is an alias of the
+-- whole joined result.
+
+SELECT X.* FROM (A INNER JOIN B ON B = A) X;
+> A B
+> - -
+> 1 1
+> rows: 1
+
+SELECT X.* FROM (A LEFT OUTER JOIN B ON B = A) X;
+> A B
+> - ----
+> 1 1
+> 2 null
+> rows: 2
+
+CREATE TABLE C(C INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+SELECT X.* FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X;
+> A A C
+> - - -
+> 1 1 1
+> 2 2 2
+> rows: 2
+
+SELECT * FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X(V1, V2, V3);
+> V1 V2 V3
+> -- -- --
+> 1  1  1
+> 2  2  2
+> rows: 2
+
+DROP TABLE A, B, C;
+> ok

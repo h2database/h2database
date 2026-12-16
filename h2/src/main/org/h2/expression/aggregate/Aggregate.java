@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -251,10 +251,13 @@ public class Aggregate extends AbstractAggregate implements ExpressionWithFlags 
 
     private void sortWithOrderBy(Value[] array) {
         final SortOrder sortOrder = orderBySort;
-        Arrays.sort(array,
-                sortOrder != null
-                        ? (v1, v2) -> sortOrder.compare(((ValueRow) v1).getList(), ((ValueRow) v2).getList())
-                        : select.getSession());
+        SessionLocal session = select.getSession();
+        if (sortOrder != null) {
+            sortOrder.setSession(session);
+            Arrays.sort(array, (v1, v2) -> sortOrder.compare(((ValueRow) v1).getList(), ((ValueRow) v2).getList()));
+        } else {
+            Arrays.sort(array, session);
+        }
     }
 
     @Override
@@ -744,6 +747,7 @@ public class Aggregate extends AbstractAggregate implements ExpressionWithFlags 
         }
         collectingData.add(session, arg);
         Value[] array = collectingData.getArray();
+        orderBySort.setSession(session);
         Comparator<Value> sort = orderBySort.getRowValueComparator();
         Arrays.sort(array, sort);
         return aggregateType == AggregateType.CUME_DIST ? getCumeDist(array, arg, sort) : getRank(array, arg, sort);

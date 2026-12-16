@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -91,12 +91,14 @@ SELECT MIN("VALUE"), MAX("VALUE") FROM TEST;
 ;
 
 -- Display the query plan - 'direct lookup' means it's optimized
+-- MIN and MAX read the endpoints of IDX_TEST_VALUE directly, independently of
+-- the table filter's index shown in the plan.
 EXPLAIN SELECT MIN("VALUE"), MAX("VALUE") FROM TEST;
 --> SELECT
 -->        MIN("VALUE"),
 -->        MAX("VALUE")
 -->    FROM "PUBLIC"."TEST"
--->        /* PUBLIC.IDX_TEST_VALUE */
+-->        /* PUBLIC.TEST.tableScan */
 -->    /* direct lookup */
 ;
 

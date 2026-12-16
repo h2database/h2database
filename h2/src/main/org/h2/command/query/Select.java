@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -53,6 +53,7 @@ import org.h2.result.SearchRow;
 import org.h2.result.SortOrder;
 import org.h2.table.Column;
 import org.h2.table.ColumnResolver;
+import org.h2.table.DerivedTable;
 import org.h2.table.IndexColumn;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
@@ -177,17 +178,22 @@ public class Select extends Query {
      * @param isTop if the table can be the first table in the query plan
      */
     public void addTableFilter(TableFilter filter, boolean isTop) {
-        // Oracle doesn't check on duplicate aliases
-        // String alias = filter.getAlias();
-        // if (filterNames.contains(alias)) {
-        //     throw Message.getSQLException(
-        //         ErrorCode.DUPLICATE_TABLE_ALIAS, alias);
-        // }
-        // filterNames.add(alias);
+        Database db = session.getDatabase();
+        String alias = filter.getTableAlias();
+        for (TableFilter f : filters) {
+            // Tables without aliases are not checked, they may have the same name in different schemas
+            if ((hasExposedAlias(filter) || hasExposedAlias(f)) && db.equalsIdentifiers(alias, f.getTableAlias())) {
+                throw DbException.get(ErrorCode.DUPLICATE_TABLE_ALIAS_1, alias);
+            }
+        }
         filters.add(filter);
         if (isTop) {
             topFilters.add(filter);
         }
+    }
+
+    private static boolean hasExposedAlias(TableFilter filter) {
+        return filter.hasAlias() || filter.getSynonym() != null;
     }
 
     public void setExpressions(ArrayList<Expression> expressions) {
@@ -231,6 +237,14 @@ public class Select extends Query {
 
     public ArrayList<Expression> getGroupBy() {
         return group;
+    }
+
+    @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (groupData != null) {
+            groupData.setSession(currentSession);
+        }
     }
 
     /**
@@ -442,7 +456,7 @@ public class Select extends Query {
         initGroupData(columnCount);
         try {
             gatherGroup(columnCount, DataAnalysisOperation.STAGE_WINDOW);
-            processGroupResult(columnCount, result, offset, quickOffset, false);
+            processGroupResult(columnCount, result, offset, quickOffset, false, true);
         } finally {
             groupData.reset();
         }
@@ -462,7 +476,8 @@ public class Select extends Query {
                     }
                 }
                 groupData.done();
-                processGroupResult(columnCount, result, offset, quickOffset, /* Having was performed earlier */ false);
+                processGroupResult(columnCount, result, offset, quickOffset, /* Having was performed earlier */ false,
+                        false);
             } finally {
                 isGroupWindowStage2 = false;
             }
@@ -475,7 +490,7 @@ public class Select extends Query {
         initGroupData(columnCount);
         try {
             gatherGroup(columnCount, DataAnalysisOperation.STAGE_GROUP);
-            processGroupResult(columnCount, result, offset, quickOffset, true);
+            processGroupResult(columnCount, result, offset, quickOffset, true, false);
         } finally {
             groupData.reset();
         }
@@ -531,8 +546,13 @@ public class Select extends Query {
     }
 
     private void processGroupResult(int columnCount, LocalResult result, long offset, boolean quickOffset,
-            boolean withHaving) {
+            boolean withHaving, boolean sourceRows) {
+        long rowNumber = 0;
         for (ValueRow currentGroupsKey; (currentGroupsKey = groupData.next()) != null;) {
+            if (sourceRows) {
+                // rows are evaluated after the scan; restore the row number for NEXT VALUE FOR and ROWNUM()
+                setCurrentRowNumber(++rowNumber);
+            }
             Value[] row = constructGroupResultRow(currentGroupsKey.getList(), columnCount);
             if (withHaving && isHavingNullOrFalse(row)) {
                 continue;
@@ -703,12 +723,13 @@ public class Select extends Query {
         Index index = topTableFilter.getIndex();
         SearchRow first = null;
         int columnIndex = index.getColumns()[0].getColumnId();
+        boolean reverse = topTableFilter.isIndexReverse();
         if (!quickOffset) {
             offset = 0;
         }
         for (;;) {
             setCurrentRowNumber(++rowNumber);
-            Cursor cursor = index.findNext(session, first, null);
+            Cursor cursor = index.findNext(session, first, null, reverse);
             if (!cursor.next()) {
                 break;
             }
@@ -896,7 +917,8 @@ public class Select extends Query {
     private void disableLazyForJoinSubqueries(final TableFilter top) {
         if (session.isLazyQueryExecution()) {
             top.visit(f -> {
-                if (f != top && f.getTable().getTableType() == TableType.VIEW) {
+                Table t = f.getTable();
+                if (f != top && (t.getTableType() == TableType.VIEW || t instanceof DerivedTable)) {
                     QueryExpressionIndex idx = (QueryExpressionIndex) f.getIndex();
                     if (idx != null && idx.getQuery() != null) {
                         idx.getQuery().setNeverLazy(true);
@@ -931,7 +953,12 @@ public class Select extends Query {
                     exceptTableColumns = w.mapExceptColumns();
                 }
                 for (TableFilter filter : filters) {
-                    i = expandColumnList(filter, i, false, exceptTableColumns);
+                    // A derived column name of a member of a parenthesized
+                    // joined table with a correlation name cannot be
+                    // schema-qualified, because such references are not
+                    // re-parsed with a schema qualifier.
+                    i = expandColumnList(filter, i, false, exceptTableColumns,
+                            filter.hasDerivedColumnList() ? null : filter.getSchemaName());
                 }
             } else {
                 Database db = getDatabase();
@@ -940,10 +967,14 @@ public class Select extends Query {
                 for (TableFilter f : filters) {
                     if (db.equalsIdentifiers(tableAlias, f.getTableAlias())) {
                         if (schemaName == null || db.equalsIdentifiers(schemaName, f.getSchemaName())) {
-                            if (hasExceptColumns) {
-                                w.mapColumns(f, 1, Expression.MAP_INITIAL);
-                                exceptTableColumns = w.mapExceptColumns();
-                            }
+                            filter = f;
+                            break;
+                        }
+                    }
+                }
+                if (filter == null) {
+                    for (TableFilter f : filters) {
+                        if (f.isSynonymTarget(db, schemaName, tableAlias)) {
                             filter = f;
                             break;
                         }
@@ -952,14 +983,42 @@ public class Select extends Query {
                 if (filter == null) {
                     throw DbException.get(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, tableAlias);
                 }
-                i = expandColumnList(filter, i, true, exceptTableColumns);
+                TableFilter[] joinedTableFilters = filter.getJoinedTableFilters();
+                if (joinedTableFilters == null) {
+                    if (hasExceptColumns) {
+                        w.mapColumns(filter, 1, Expression.MAP_INITIAL);
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    i = expandColumnList(filter, i, true, exceptTableColumns);
+                } else {
+                    // A qualified wildcard of a parenthesized joined table
+                    // with a correlation name is expanded across all filters
+                    // of the joined table.
+                    if (hasExceptColumns) {
+                        for (TableFilter f : joinedTableFilters) {
+                            w.mapColumns(f, 1, Expression.MAP_INITIAL);
+                        }
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    for (TableFilter f : joinedTableFilters) {
+                        // A derived column name of a member cannot be
+                        // schema-qualified, because such references are not
+                        // re-parsed with a schema qualifier.
+                        i = expandColumnList(f, i, false, exceptTableColumns,
+                                f.hasDerivedColumnList() ? null : f.getSchemaName());
+                    }
+                }
             }
         }
     }
 
     private int expandColumnList(TableFilter filter, int index, boolean forAlias,
             HashMap<Column, ExpressionColumn> except) {
-        String schema = filter.getSchemaName();
+        return expandColumnList(filter, index, forAlias, except, filter.getSchemaName());
+    }
+
+    private int expandColumnList(TableFilter filter, int index, boolean forAlias,
+            HashMap<Column, ExpressionColumn> except, String schema) {
         String alias = filter.getTableAlias();
         if (forAlias) {
             for (Column c : filter.getTable().getColumns()) {
@@ -968,14 +1027,14 @@ public class Select extends Query {
         } else {
             LinkedHashMap<Column, Column> commonJoinColumns = filter.getCommonJoinColumns();
             if (commonJoinColumns != null) {
-                TableFilter replacementFilter = filter.getCommonJoinColumnsFilter();
-                String replacementSchema = replacementFilter.getSchemaName();
-                String replacementAlias = replacementFilter.getTableAlias();
                 for (Entry<Column, Column> entry : commonJoinColumns.entrySet()) {
                     Column left = entry.getKey(), right = entry.getValue();
                     if (!filter.isCommonJoinColumnToExclude(right)
                             && (except == null || except.remove(left) == null && except.remove(right) == null)) {
                         Database database = getDatabase();
+                        TableFilter replacementFilter = filter.getCommonJoinColumnsFilter(left);
+                        String replacementSchema = replacementFilter.getSchemaName();
+                        String replacementAlias = replacementFilter.getTableAlias();
                         Expression e;
                         if (left == right
                                 || DataType.hasTotalOrdering(left.getType().getValueType())
@@ -1098,7 +1157,7 @@ public class Select extends Query {
                         break;
                     }
                 }
-                if (found < 0) {
+                if (found < 0 && !isColumnOfFilters(expr)) {
                     // special case: GROUP BY a column alias
                     for (int j = 0; j < expSize; j++) {
                         Expression e = expressions.get(j);
@@ -1142,6 +1201,29 @@ public class Select extends Query {
         mapCondition(havingIndex);
         mapCondition(qualifyIndex);
         checkInit = true;
+    }
+
+    /**
+     * Checks whether the specified GROUP BY expression is an unqualified name
+     * of a column of a table in the FROM clause. Such name refers to the
+     * column, even if a select list expression has the same alias.
+     *
+     * @param expr the GROUP BY expression
+     * @return whether the expression is a name of a column
+     */
+    private boolean isColumnOfFilters(Expression expr) {
+        if (expr instanceof ExpressionColumn) {
+            ExpressionColumn ec = (ExpressionColumn) expr;
+            if (ec.getOriginalTableAliasName() == null) {
+                String name = ec.getOriginalColumnName();
+                for (TableFilter f : filters) {
+                    if (f.findColumn(name) != null) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private void mapCondition(int index) {

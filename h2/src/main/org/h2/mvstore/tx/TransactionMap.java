@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -356,8 +356,11 @@ public final class TransactionMap<K, V> extends AbstractMap<K,V> {
         Transaction blockingTransaction;
         VersionedValue<V> result;
         String mapName = null;
+        long rollbackCount;
         do {
             assert transaction.getBlockerId() == 0;
+            // must be read before the entry
+            rollbackCount = transaction.store.rollbackCounter.get();
             @SuppressWarnings("unchecked")
             K k = (K) key;
             // second parameter (value) is not really used,
@@ -380,7 +383,8 @@ public final class TransactionMap<K, V> extends AbstractMap<K,V> {
             if (mapName == null) {
                 mapName = map.getName();
             }
-        } while (timeoutMillis != 0 && transaction.waitFor(blockingTransaction, mapName, key, timeoutMillis));
+        } while (timeoutMillis != 0
+                && transaction.waitFor(blockingTransaction, mapName, key, timeoutMillis, rollbackCount));
 
         throw DataUtils.newMVStoreException(DataUtils.ERROR_TRANSACTION_LOCKED,
                 "Map entry <{0}> with key <{1}> and value {2} is locked by tx {3} and can not be updated by tx {4}"
@@ -535,6 +539,30 @@ public final class TransactionMap<K, V> extends AbstractMap<K,V> {
     void promoteSnapshot() {
         if (snapshot == null) {
             snapshot = statementSnapshot;
+        }
+    }
+
+    StatementSnapshot saveStatementSnapshot() {
+        return new StatementSnapshot();
+    }
+
+    void refreshStatementSnapshot(long[] committingTransactions) {
+        statementSnapshot = new Snapshot<>(map.flushAndGetRoot(), committingTransactions);
+        if (transaction.allowNonRepeatableRead()) {
+            snapshot = statementSnapshot;
+        }
+    }
+
+    final class StatementSnapshot {
+        private final Snapshot<K, VersionedValue<V>> savedSnapshot = snapshot;
+        private final Snapshot<K, VersionedValue<V>> savedStatementSnapshot = statementSnapshot;
+
+        void restore() {
+            // A repeatable snapshot first acquired by the action belongs to the transaction.
+            if (transaction.allowNonRepeatableRead() || savedSnapshot != null) {
+                snapshot = savedSnapshot;
+            }
+            statementSnapshot = savedStatementSnapshot;
         }
     }
 

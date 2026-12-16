@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -38,10 +38,17 @@ public class TestRights extends TestDb {
     public void test() throws SQLException {
         testNullPassword();
         testLinkedTableMeta();
+        testQueryStatisticsAdminOnly();
         testGrantMore();
         testGrantSchema();
         testRevokeSchema();
         testOpenNonAdminWithMode();
+        testLegacyMetaSourceHidden();
+        testEstimatedEnvelopeRights();
+        testDuplicateKeyInsertOnly();
+        testForceViewOwnerRights();
+        testRevokeViewOwnerRights();
+        testAdminFunctionsInSchemaObjects();
         testDisallowedTables();
         testDropOwnUser();
         testGetTables();
@@ -107,6 +114,30 @@ public class TestRights extends TestDb {
             conn2.close();
 
             stat.execute("drop table test");
+        }
+    }
+
+    private void testQueryStatisticsAdminOnly() throws SQLException {
+        deleteDb("rights");
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create user test password 'test'");
+            stat.execute("set query_statistics true");
+            stat.execute("create table secret(v varchar)");
+            stat.execute("insert into secret values ('secret value')");
+            // statements of other sessions are invisible to non-admin
+            for (String url : new String[] { "rights", "rights;OLD_INFORMATION_SCHEMA=TRUE" }) {
+                try (Connection conn2 = getConnection(url, "test", getPassword("test"))) {
+                    ResultSet rs = conn2.createStatement().executeQuery(
+                            "select sql_statement from information_schema.query_statistics");
+                    assertFalse(rs.next());
+                }
+            }
+            // and visible to admin
+            ResultSet rs = stat.executeQuery("select sql_statement from information_schema.query_statistics "
+                    + "where sql_statement like 'insert into secret%'");
+            assertTrue(rs.next());
+            stat.execute("set query_statistics false");
         }
     }
 
@@ -272,6 +303,207 @@ public class TestRights extends TestDb {
         stat = conn.createStatement();
         stat.execute("drop user test");
         conn.close();
+    }
+
+    private void testLegacyMetaSourceHidden() throws SQLException {
+        deleteDb("rights");
+        Connection conn = getConnection("rights;OLD_INFORMATION_SCHEMA=TRUE");
+        stat = conn.createStatement();
+        stat.execute("create table test(id int)");
+        stat.execute("create alias secret_fn as 'String f() { return \"secret\"; }'");
+        stat.execute("create trigger secret_trigger before insert on test as 'org.h2.api.Trigger create() {"
+                + " return new org.h2.api.Trigger() {"
+                + " public void fire(Connection conn, Object[] oldRow, Object[] newRow) {} }; }'");
+        stat.execute("create user test password 'test'");
+        ResultSet rs = stat.executeQuery(
+                "select source from information_schema.function_aliases where alias_name = 'SECRET_FN'");
+        assertTrue(rs.next());
+        assertContains(rs.getString(1), "secret");
+        rs = stat.executeQuery("select sql from information_schema.triggers where trigger_name = 'SECRET_TRIGGER'");
+        assertTrue(rs.next());
+        assertContains(rs.getString(1), "org.h2.api.Trigger");
+        Connection conn2 = getConnection("rights;OLD_INFORMATION_SCHEMA=TRUE", "test", getPassword("test"));
+        Statement stat2 = conn2.createStatement();
+        rs = stat2.executeQuery(
+                "select source from information_schema.function_aliases where alias_name = 'SECRET_FN'");
+        assertTrue(rs.next());
+        assertNull(rs.getString(1));
+        rs = stat2.executeQuery("select sql from information_schema.triggers where trigger_name = 'SECRET_TRIGGER'");
+        assertTrue(rs.next());
+        assertNull(rs.getString(1));
+        conn2.close();
+        conn.close();
+    }
+
+    private void testEstimatedEnvelopeRights() throws SQLException {
+        deleteDb("rights");
+        Connection conn = getConnection("rights");
+        stat = conn.createStatement();
+        stat.execute("create table test(id int, g geometry)");
+        stat.execute("create spatial index test_g on test(g)");
+        stat.execute("insert into test values (1, 'POINT (12.5 41.75)')");
+        stat.execute("create user test password 'test'");
+        ResultSet rs = stat.executeQuery("call estimated_envelope('TEST', 'G')");
+        assertTrue(rs.next());
+        assertEquals("POINT (12.5 41.75)", rs.getString(1));
+        Connection conn2 = getConnection("rights", "test", getPassword("test"));
+        Statement stat2 = conn2.createStatement();
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2, "call estimated_envelope('PUBLIC.TEST', 'G')");
+        stat.execute("grant select on test to test");
+        rs = stat2.executeQuery("call estimated_envelope('PUBLIC.TEST', 'G')");
+        assertTrue(rs.next());
+        assertEquals("POINT (12.5 41.75)", rs.getString(1));
+        conn2.close();
+        conn.close();
+    }
+
+    private void testDuplicateKeyInsertOnly() throws SQLException {
+        deleteDb("rights");
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create table secret(id int primary key, v varchar)");
+            stat.execute("insert into secret values (1, 'secret value')");
+            stat.execute("create user test password 'test'");
+            stat.execute("grant insert on secret to test");
+            try (Connection conn2 = getConnection("rights", "test", getPassword("test"))) {
+                Statement stat2 = conn2.createStatement();
+                assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2, "select * from secret");
+                try {
+                    stat2.execute("insert into secret(id) values 1");
+                    fail();
+                } catch (SQLException e) {
+                    assertEquals(ErrorCode.DUPLICATE_KEY_1, e.getErrorCode());
+                    assertFalse(e.getMessage(), e.getMessage().contains("secret value"));
+                }
+            }
+        }
+    }
+
+    private void testRevokeViewOwnerRights() throws SQLException {
+        deleteDb("rights");
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create table secret(id int primary key, ssn varchar)");
+            stat.execute("insert into secret values (1, '123-45-6789')");
+            stat.execute("create user low password 'low'");
+            stat.execute("create schema lows authorization low");
+            stat.execute("create role reader");
+            stat.execute("grant select on secret to low");
+            try (Connection connLow = getConnection("rights", "low", getPassword("low"))) {
+                Statement statLow = connLow.createStatement();
+                statLow.execute("create view lows.v as select id from public.secret");
+                assertSingleValue(statLow, "select id from lows.v", 1);
+                // the view must not keep exposing the table after the owner
+                // loses the right on it
+                stat.execute("revoke select on secret from low");
+                assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, statLow, "select * from public.secret");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+                // the same for a right held through a role
+                stat.execute("grant select on secret to reader");
+                stat.execute("grant reader to low");
+                statLow.execute("alter view lows.v recompile");
+                assertSingleValue(statLow, "select id from lows.v", 1);
+                stat.execute("revoke reader from low");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+                stat.execute("grant reader to low");
+                statLow.execute("alter view lows.v recompile");
+                assertSingleValue(statLow, "select id from lows.v", 1);
+                stat.execute("drop role reader");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+                // and for an owner that is no longer an admin
+                stat.execute("alter user low admin true");
+                statLow.execute("alter view lows.v recompile");
+                assertSingleValue(statLow, "select id from lows.v", 1);
+                stat.execute("alter user low admin false");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+            }
+        }
+        deleteDb("rights");
+    }
+
+    private void testAdminFunctionsInSchemaObjects() throws SQLException {
+        deleteDb("rights");
+        String fileName = getBaseDir() + "/rights_file_write.txt";
+        FileUtils.delete(fileName);
+        String fileWrite = "file_write(X'41', '" + fileName + "')";
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create user low password 'low'");
+            stat.execute("create schema lows authorization low");
+            try (Connection connLow = getConnection("rights", "low", getPassword("low"))) {
+                Statement statLow = connLow.createStatement();
+                // these objects are evaluated in the session of whoever reads
+                // or writes them, so an admin would run the function
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create view lows.v as select " + fileWrite + " w");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create table lows.t(id int, w bigint default " + fileWrite + ')');
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create table lows.t(id int check (" + fileWrite + " > 0))");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create table lows.t(id int, w bigint generated always as (" + fileWrite + "))");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create view lows.v as select csvwrite('" + fileName + "', 'select 1') w");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create view lows.v as select * from link_schema('X', '', 'jdbc:h2:mem:', 'sa', 'sa', 'PUBLIC')");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create table lows.t(id int, s varchar default db_object_sql('USER', 'SA'))");
+                assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
+                        "create view lows.v as select abort_session(0) a");
+                statLow.execute("create force view lows.f as select " + fileWrite + " w");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, stat, "select * from lows.f");
+            }
+            assertSingleValue(stat, "select " + fileWrite, 1);
+            assertTrue(FileUtils.exists(fileName));
+            FileUtils.delete(fileName);
+        }
+        if (!config.memory) {
+            // reopening compiles the force view with the system session
+            try (Connection conn = getConnection("rights")) {
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, conn.createStatement(), "select * from lows.f");
+            }
+        }
+        assertFalse(FileUtils.exists(fileName));
+        deleteDb("rights");
+    }
+
+    private void testForceViewOwnerRights() throws SQLException {
+        if (config.memory) {
+            // the view is recompiled when the database is reopened
+            return;
+        }
+        deleteDb("rights");
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create table secret(id int primary key, ssn varchar)");
+            stat.execute("insert into secret values (1, '123-45-6789')");
+            stat.execute("create user low password 'low'");
+            stat.execute("create schema lows authorization low");
+            try (Connection connLow = getConnection("rights", "low", getPassword("low"))) {
+                Statement statLow = connLow.createStatement();
+                assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, statLow, "select * from public.secret");
+                // FORCE stores the create SQL although LOW has no right on the table
+                statLow.execute("create force view lows.v as select * from public.secret");
+                assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+            }
+        }
+        // reopening recompiles the view with the system session; it must stay
+        // invalid instead of becoming readable to its owner
+        try (Connection connLow = getConnection("rights", "low", getPassword("low"))) {
+            Statement statLow = connLow.createStatement();
+            assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, statLow, "select * from public.secret");
+            assertThrows(ErrorCode.VIEW_IS_INVALID_2, statLow, "select * from lows.v");
+        }
+        // once the owner is granted the right the view is valid again after a reopen
+        try (Connection conn = getConnection("rights")) {
+            conn.createStatement().execute("grant select on public.secret to low");
+        }
+        try (Connection connLow = getConnection("rights", "low", getPassword("low"))) {
+            ResultSet rs = connLow.createStatement().executeQuery("select ssn from lows.v");
+            assertTrue(rs.next());
+            assertEquals("123-45-6789", rs.getString(1));
+        }
+        deleteDb("rights");
     }
 
     private void testDisallowedTables() throws SQLException {

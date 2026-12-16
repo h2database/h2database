@@ -1,4 +1,4 @@
--- Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+-- Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
 -- and the EPL 1.0 (https://h2database.com/html/license.html).
 -- Initial Developer: H2 Group
 --
@@ -201,8 +201,8 @@ create table test(v boolean) as (values unknown, true, false);
 > ok
 
 SELECT CASE WHEN NOT (false IN (null)) THEN false END;
-> NULL
-> ----
+> UNKNOWN
+> -------
 > null
 > rows: 1
 
@@ -238,8 +238,8 @@ drop table test;
 > ok
 
 SELECT CASE WHEN NOT (false IN (null)) THEN false END;
-> NULL
-> ----
+> UNKNOWN
+> -------
 > null
 > rows: 1
 
@@ -541,4 +541,28 @@ SELECT COUNT(*) FROM T1 WHERE (C0, C1) IN ((1.0, 1.0), (0.5, 0.5), (2.5, 2.5));
 > rows: 1
 
 DROP TABLE T1, T2;
+> ok
+
+CREATE TABLE TEST(A INT, B INT, PRIMARY KEY(A, B));
+> ok
+
+INSERT INTO TEST VALUES (1, 1), (1, 2);
+> update count: 2
+
+SELECT B FROM TEST WHERE A IN (1, 2) ORDER BY A, B LIMIT 1;
+>> 1
+
+SELECT B FROM TEST WHERE A IN (SELECT X FROM SYSTEM_RANGE(1, 2)) ORDER BY A, B LIMIT 1;
+>> 1
+
+DELETE FROM TEST WHERE B = 2;
+> update count: 1
+
+SELECT B FROM TEST WHERE A IN (1, 2) ORDER BY A, B LIMIT 1;
+>> 1
+
+SELECT B FROM TEST WHERE A IN (SELECT X FROM SYSTEM_RANGE(1, 2)) ORDER BY A, B LIMIT 1;
+>> 1
+
+DROP TABLE TEST;
 > ok

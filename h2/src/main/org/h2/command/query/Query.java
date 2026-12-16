@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -10,9 +10,13 @@ import static org.h2.util.HasSQL.DEFAULT_SQL_FLAGS;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.Set;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandInterface;
@@ -37,6 +41,7 @@ import org.h2.table.CTE;
 import org.h2.table.Column;
 import org.h2.table.ColumnResolver;
 import org.h2.table.DerivedTable;
+import org.h2.table.QueryExpressionTable;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
 import org.h2.util.StringUtils;
@@ -452,6 +457,14 @@ public abstract class Query extends Prepared {
     }
 
     @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (sort != null) {
+            sort.setSession(currentSession);
+        }
+    }
+
+    @Override
     public boolean isQuery() {
         return true;
     }
@@ -603,9 +616,7 @@ public abstract class Query extends Prepared {
     }
 
     private boolean isUpdatedInCurrentTransaction() {
-        HashSet<DbObject> dependencies = new HashSet<>();
-        collectDependencies(dependencies);
-        for (DbObject dependency : dependencies) {
+        for (DbObject dependency : getResultDependencies()) {
             if (dependency instanceof Table) {
                 Table table = (Table) dependency;
                 if (session.isUpdatedInCurrentTransaction(table)) {
@@ -824,26 +835,30 @@ public abstract class Query extends Prepared {
     void cleanupOrder() {
         int[] sourceIndexes = sort.getQueryColumnIndexes();
         int count = sourceIndexes.length;
-        int constants = 0;
-        for (int sourceIndex : sourceIndexes) {
-            if (expressions.get(sourceIndex).isConstant()) {
-                constants++;
+        BitSet deduplication = new BitSet(expressions.size());
+        BitSet retain = new BitSet(count);
+        for (int i = 0; i < count; i++) {
+            int sourceIndex = sourceIndexes[i];
+            if (!expressions.get(sourceIndex).isConstant() &&
+                    !deduplication.get(sourceIndex)) { // duplicate expression, remove it from the sort order
+                deduplication.set(sourceIndex);
+                retain.set(i);
             }
         }
-        if (constants == 0) {
+        int size = retain.cardinality();
+        if (size == count) {
             return;
         }
-        if (constants == count) {
+        if (size == 0) {
             sort = null;
             return;
         }
-        int size = count - constants;
         int[] indexes = new int[size];
         int[] sortTypes = new int[size];
         int[] sourceSortTypes = sort.getSortTypes();
         ArrayList<QueryOrderBy> orderList = sort.getOrderList();
-        for (int i = 0, j = 0; j < size; i++) {
-            if (!expressions.get(sourceIndexes[i]).isConstant()) {
+        for (int i = 0, j = 0; i < count; i++) {
+            if (retain.get(i)) {
                 indexes[j] = sourceIndexes[i];
                 sortTypes[j] = sourceSortTypes[i];
                 j++;
@@ -1150,6 +1165,40 @@ public abstract class Query extends Prepared {
         isEverything(visitor);
     }
 
+    private HashSet<DbObject> getResultDependencies() {
+        HashSet<DbObject> dependencies = new HashSet<>();
+        collectDependencies(dependencies);
+        ArrayList<QueryExpressionTable> pending = new ArrayList<>();
+        for (DbObject dependency : dependencies) {
+            if (dependency instanceof QueryExpressionTable) {
+                pending.add((QueryExpressionTable) dependency);
+            }
+        }
+        if (!pending.isEmpty()) {
+            // Schema dependencies omit nested views, but their tables affect cached results.
+            HashSet<DbObject> nestedDependencies = new HashSet<>();
+            // Different transient query tables can share the same object ID.
+            Set<QueryExpressionTable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            visited.addAll(pending);
+            for (int i = 0; i < pending.size(); i++) {
+                Query query = pending.get(i).getQuery();
+                if (query == null) {
+                    continue;
+                }
+                query.collectDependencies(nestedDependencies);
+                for (DbObject dependency : nestedDependencies) {
+                    dependencies.add(dependency);
+                    if (dependency instanceof QueryExpressionTable
+                            && visited.add((QueryExpressionTable) dependency)) {
+                        pending.add((QueryExpressionTable) dependency);
+                    }
+                }
+                nestedDependencies.clear();
+            }
+        }
+        return dependencies;
+    }
+
     /**
      * Check if this query will always return the same value and has no side
      * effects.
@@ -1179,9 +1228,7 @@ public abstract class Query extends Prepared {
     }
 
     public void invalidateCachedResult(Table reason) {
-        HashSet<DbObject> dependencies = new HashSet<>();
-        collectDependencies(dependencies);
-        if (dependencies.contains(reason)) {
+        if (getResultDependencies().contains(reason)) {
             resetLastResult();
         }
     }

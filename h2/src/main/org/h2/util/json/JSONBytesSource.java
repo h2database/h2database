@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -216,17 +216,18 @@ public final class JSONBytesSource extends JSONTextSource {
                     int b2 = bytes[index++] & 0xff;
                     int b3 = bytes[index++] & 0xff;
                     b1 = ((b1 & 0xf) << 12) + ((b2 & 0x3f) << 6) + (b3 & 0x3f);
-                    if (b1 < 0x800 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) {
+                    if (b1 < 0x800 || Character.isSurrogate((char) b1) || (b2 & 0xc0) != 0x80
+                            || (b3 & 0xc0) != 0x80) {
                         throw new IllegalArgumentException();
                     }
                 }
             } else {
-                if (index >= length) {
+                if (b1 < 0xc2 || index >= length) {
                     throw new IllegalArgumentException();
                 }
                 int b2 = bytes[index++] & 0xff;
                 b1 = ((b1 & 0x1f) << 6) + (b2 & 0x3f);
-                if (b1 < 0x80 || (b2 & 0xc0) != 0x80) {
+                if ((b2 & 0xc0) != 0x80) {
                     throw new IllegalArgumentException();
                 }
             }

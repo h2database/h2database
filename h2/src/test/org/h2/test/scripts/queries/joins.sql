@@ -1379,3 +1379,45 @@ DROP SCHEMA S2 CASCADE;
 
 DROP TABLE A, B;
 > ok
+
+CREATE TABLE A(A INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+CREATE TABLE B(B INT) AS SELECT 1;
+> ok
+
+-- A correlation name of a parenthesized joined table is an alias of the
+-- whole joined result.
+
+SELECT X.* FROM (A INNER JOIN B ON B = A) X;
+> A B
+> - -
+> 1 1
+> rows: 1
+
+SELECT X.* FROM (A LEFT OUTER JOIN B ON B = A) X;
+> A B
+> - ----
+> 1 1
+> 2 null
+> rows: 2
+
+CREATE TABLE C(C INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+SELECT X.* FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X;
+> A A C
+> - - -
+> 1 1 1
+> 2 2 2
+> rows: 2
+
+SELECT * FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X(V1, V2, V3);
+> V1 V2 V3
+> -- -- --
+> 1  1  1
+> 2  2  2
+> rows: 2
+
+DROP TABLE A, B, C;
+> ok

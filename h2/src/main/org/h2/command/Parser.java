@@ -1821,8 +1821,42 @@ public final class Parser extends ParserBase {
         if (alias != null) {
             tableFilter.setAlias(alias);
             ArrayList<String> derivedColumnNames = readDerivedColumnNames();
+            // A correlation name (and an optional derived column list) of a
+            // parenthesized joined table is an alias of the whole joined
+            // result.
+            boolean isJoinedTable = tableFilter.getJoin() != null || tableFilter.getNestedJoin() != null;
+            ArrayList<TableFilter> joinedTableFilters = null;
+            if (isJoinedTable) {
+                joinedTableFilters = Utils.newSmallArrayList();
+                tableFilter.visit(joinedTableFilters::add);
+                tableFilter.setJoinedTableFilters(joinedTableFilters.toArray(new TableFilter[0]));
+            }
             if (derivedColumnNames != null) {
-                tableFilter.setDerivedColumns(derivedColumnNames);
+                int count;
+                if (joinedTableFilters != null) {
+                    count = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        count += f.getTable().getColumns().length;
+                    }
+                } else {
+                    count = tableFilter.getTable().getColumns().length;
+                }
+                if (count != derivedColumnNames.size()) {
+                    throw DbException.get(ErrorCode.COLUMN_COUNT_DOES_NOT_MATCH);
+                }
+                if (isJoinedTable) {
+                    int offset = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        int n = f.getTable().getColumns().length;
+                        if (n > 0) {
+                            f.setDerivedColumns(
+                                    new ArrayList<>(derivedColumnNames.subList(offset, offset + n)));
+                            offset += n;
+                        }
+                    }
+                } else {
+                    tableFilter.setDerivedColumns(derivedColumnNames);
+                }
             }
         }
         return tableFilter;

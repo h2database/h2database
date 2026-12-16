@@ -16,7 +16,7 @@ import org.h2.value.ValueDouble;
 import org.h2.value.ValueNull;
 
 /**
- * A math function with one argument and DOUBLE PRECISION result.
+ * A math function with one argument and approximate numeric result.
  */
 public final class MathFunction1 extends Function1 {
 
@@ -197,15 +197,16 @@ public final class MathFunction1 extends Function1 {
         default:
             throw DbException.getInternalError("function=" + function);
         }
-        return ValueDouble.get(d);
+        return ValueDouble.get(d).convertTo(type);
     }
 
     @Override
     public Expression optimize(SessionLocal session) {
         arg = arg.optimize(session);
-        type = TypeInfo.TYPE_DOUBLE;
+        type = arg.getType().getValueType() == Value.DECFLOAT
+                ? TypeInfo.TYPE_DOUBLE.toDecfloatType() : TypeInfo.TYPE_DOUBLE;
         if (arg.isConstant()) {
-            return TypedValueExpression.getTypedIfNull(getValue(session), type);
+            return TypedValueExpression.get(getValue(session), type);
         }
         return this;
     }

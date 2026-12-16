@@ -4889,7 +4889,8 @@ Calculate the arc cosine.
 
 Argument must be between -1 and 1 inclusive.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 ACOS(D)
 "
@@ -4901,7 +4902,8 @@ Calculate the arc sine.
 
 Argument must be between -1 and 1 inclusive.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 ASIN(D)
 "
@@ -4911,7 +4913,8 @@ ATAN(numeric)
 ","
 Calculate the arc tangent.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 ATAN(D)
 "
@@ -4921,7 +4924,8 @@ COS(numeric)
 ","
 Calculate the trigonometric cosine.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 COS(ANGLE)
 "
@@ -4931,7 +4935,8 @@ COSH(numeric)
 ","
 Calculate the hyperbolic cosine.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 COSH(X)
 "
@@ -4941,7 +4946,8 @@ COSH(X)
 ","
 Calculate the trigonometric cotangent (""1/TAN(ANGLE)"").
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 COT(ANGLE)
 "
@@ -4951,7 +4957,8 @@ SIN(numeric)
 ","
 Calculate the trigonometric sine.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 SIN(ANGLE)
 "
@@ -4961,7 +4968,8 @@ SINH(numeric)
 ","
 Calculate the hyperbolic sine.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 SINH(ANGLE)
 "
@@ -4971,7 +4979,8 @@ TAN(numeric)
 ","
 Calculate the trigonometric tangent.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 TAN(ANGLE)
 "
@@ -4981,7 +4990,8 @@ TANH(numeric)
 ","
 Calculate the hyperbolic tangent.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 TANH(X)
 "
@@ -4991,7 +5001,8 @@ TANH(X)
 ","
 Calculate the angle when converting the rectangular coordinates to polar coordinates.
 
-This function returns a double precision value.
+This function returns a DECFLOAT(17) value if at least one argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 ATAN2(X, Y)
 "
@@ -5213,7 +5224,8 @@ CEIL(A)
 @h2@ DEGREES(numeric)
 ","
 See also Java ""Math.toDegrees"".
-This method returns a double.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 DEGREES(A)
 "
@@ -5222,7 +5234,8 @@ DEGREES(A)
 EXP(numeric)
 ","
 See also Java ""Math.exp"".
-This method returns a double.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 EXP(A)
 "
@@ -5239,8 +5252,11 @@ FLOOR(A)
 "Functions (Numeric)","LN","
 LN(numeric)
 ","
-Calculates the natural (base e) logarithm as a double value.
+Calculates the natural (base e) logarithm.
 Argument must be a positive numeric value.
+
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 LN(A)
 "
@@ -5248,7 +5264,7 @@ LN(A)
 "Functions (Numeric)","LOG","
 LOG({baseNumeric, numeric | @c@{numeric}})
 ","
-Calculates the logarithm with specified base as a double value.
+Calculates the logarithm with specified base.
 Argument and base must be positive numeric values.
 Base cannot be equal to 1.
 
@@ -5257,6 +5273,9 @@ In MSSQLServer mode the optional base is specified after the argument.
 
 Single-argument variant of LOG function is deprecated, use [LN](https://h2database.com/html/functions.html#ln)
 or [LOG10](https://h2database.com/html/functions.html#log10) instead.
+
+This function returns a DECFLOAT(17) value if at least one argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 LOG(2, A)
 "
@@ -5264,8 +5283,11 @@ LOG(2, A)
 "Functions (Numeric)","LOG10","
 LOG10(numeric)
 ","
-Calculates the base 10 logarithm as a double value.
+Calculates the base 10 logarithm.
 Argument must be a positive numeric value.
+
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 LOG10(A)
 "
@@ -5287,7 +5309,8 @@ ORA_HASH(A)
 @h2@ RADIANS(numeric)
 ","
 See also Java ""Math.toRadians"".
-This method returns a double.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 RADIANS(A)
 "
@@ -5296,7 +5319,8 @@ RADIANS(A)
 SQRT(numeric)
 ","
 See also Java ""Math.sqrt"".
-This method returns a double.
+This function returns a DECFLOAT(17) value if its argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 SQRT(A)
 "
@@ -5314,7 +5338,8 @@ PI()
 POWER(numeric, numeric)
 ","
 See also Java ""Math.pow"".
-This method returns a double.
+This function returns a DECFLOAT(17) value if at least one argument has a DECFLOAT data type,
+or a DOUBLE PRECISION value otherwise. Calculations use double precision.
 ","
 POWER(A, B)
 "

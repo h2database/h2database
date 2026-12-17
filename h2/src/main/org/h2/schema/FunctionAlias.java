@@ -31,6 +31,7 @@ import org.h2.result.LocalResult;
 import org.h2.result.ResultInterface;
 import org.h2.table.Column;
 import org.h2.util.JdbcUtils;
+import org.h2.util.ParserUtil;
 import org.h2.util.SourceCompiler;
 import org.h2.util.StringUtils;
 import org.h2.util.Utils;
@@ -43,6 +44,7 @@ import org.h2.value.ValueToObjectConverter2;
 
 /**
  * Represents a user-defined function, or alias.
+ * It is also used for stored procedures.
  *
  * @author Thomas Mueller
  * @author Gary Tong
@@ -53,6 +55,17 @@ public final class FunctionAlias extends UserDefinedFunction {
     private String source;
     private JavaMethod[] javaMethods;
     private boolean deterministic;
+
+    /**
+     * Parameters of a stored procedure, or {@code null} for functions.
+     */
+    private ProcedureParameter[] procedureParameters;
+
+    /**
+     * The maximum number of dynamic result sets returned by a stored
+     * procedure.
+     */
+    private int dynamicResultSets;
 
     private FunctionAlias(Schema schema, int id, String name) {
         super(schema, id, name, Trace.FUNCTION);
@@ -78,6 +91,45 @@ public final class FunctionAlias extends UserDefinedFunction {
         if (lastDot < 0) {
             throw DbException.get(ErrorCode.SYNTAX_ERROR_1, javaClassMethod);
         }
+        alias.className = javaClassMethod.substring(0, lastDot);
+        alias.methodName = javaClassMethod.substring(lastDot + 1);
+        alias.init(force);
+        return alias;
+    }
+
+    /**
+     * Create a new stored procedure based on a method name.
+     *
+     * @param schema the schema
+     * @param id the id
+     * @param name the name
+     * @param javaClassMethod the class and method name
+     * @param parameters the procedure parameters
+     * @param dynamicResultSets the maximum number of dynamic result sets
+     * @param force create the object even if the class or method does not exist
+     * @return the database object
+     */
+    public static FunctionAlias newProcedureInstance(Schema schema, int id, String name, String javaClassMethod,
+            ProcedureParameter[] parameters, int dynamicResultSets, boolean force) {
+        if (dynamicResultSets > 1) {
+            throw DbException.getUnsupportedException("DYNAMIC RESULT SETS " + dynamicResultSets);
+        }
+        if (dynamicResultSets > 0) {
+            for (ProcedureParameter parameter : parameters) {
+                if (parameter.getMode() != ParameterMode.IN) {
+                    throw DbException.getUnsupportedException("OUT parameters with DYNAMIC RESULT SETS");
+                }
+            }
+        }
+        int paren = javaClassMethod.indexOf('(');
+        int lastDot = javaClassMethod.lastIndexOf('.', paren < 0 ?
+                javaClassMethod.length() : paren);
+        if (lastDot < 0) {
+            throw DbException.get(ErrorCode.SYNTAX_ERROR_1, javaClassMethod);
+        }
+        FunctionAlias alias = new FunctionAlias(schema, id, name);
+        alias.procedureParameters = parameters;
+        alias.dynamicResultSets = dynamicResultSets;
         alias.className = javaClassMethod.substring(0, lastDot);
         alias.methodName = javaClassMethod.substring(lastDot + 1);
         alias.init(force);
@@ -156,6 +208,10 @@ public final class FunctionAlias extends UserDefinedFunction {
             if (m.getName().equals(methodName) ||
                     getMethodSignature(m).equals(methodName)) {
                 JavaMethod javaMethod = new JavaMethod(m, i);
+                if (procedureParameters != null && !javaMethod.isProcedureMethod(procedureParameters,
+                        dynamicResultSets)) {
+                    continue;
+                }
                 for (JavaMethod old : list) {
                     if (old.getParameterCount() == javaMethod.getParameterCount()) {
                         throw DbException.get(ErrorCode.
@@ -201,11 +257,17 @@ public final class FunctionAlias extends UserDefinedFunction {
 
     @Override
     public String getDropSQL() {
+        if (procedureParameters != null) {
+            return getSQL(new StringBuilder("DROP PROCEDURE IF EXISTS "), DEFAULT_SQL_FLAGS).toString();
+        }
         return getSQL(new StringBuilder("DROP ALIAS IF EXISTS "), DEFAULT_SQL_FLAGS).toString();
     }
 
     @Override
     public String getCreateSQL() {
+        if (procedureParameters != null) {
+            return getCreateProcedureSQL();
+        }
         StringBuilder builder = new StringBuilder("CREATE FORCE ALIAS ");
         getSQL(builder, DEFAULT_SQL_FLAGS);
         if (deterministic) {
@@ -216,6 +278,27 @@ public final class FunctionAlias extends UserDefinedFunction {
         } else {
             StringUtils.quoteStringSQL(builder.append(" FOR "), className + '.' + methodName);
         }
+        return builder.toString();
+    }
+
+    private String getCreateProcedureSQL() {
+        StringBuilder builder = new StringBuilder("CREATE FORCE PROCEDURE ");
+        getSQL(builder, DEFAULT_SQL_FLAGS).append('(');
+        for (int i = 0; i < procedureParameters.length; i++) {
+            if (i > 0) {
+                builder.append(", ");
+            }
+            ProcedureParameter parameter = procedureParameters[i];
+            builder.append(parameter.getMode()).append(' ');
+            ParserUtil.quoteIdentifier(builder, parameter.getName(), DEFAULT_SQL_FLAGS).append(' ');
+            parameter.getType().getSQL(builder, DEFAULT_SQL_FLAGS);
+        }
+        builder.append(')');
+        if (dynamicResultSets > 0) {
+            builder.append(" DYNAMIC RESULT SETS ").append(dynamicResultSets);
+        }
+        builder.append(" LANGUAGE JAVA PARAMETER STYLE JAVA");
+        StringUtils.quoteStringSQL(builder.append(" EXTERNAL NAME "), className + '.' + methodName);
         return builder.toString();
     }
 
@@ -281,6 +364,95 @@ public final class FunctionAlias extends UserDefinedFunction {
     }
 
     /**
+     * Returns whether this object is a stored procedure.
+     *
+     * @return {@code true} for stored procedures, {@code false} for functions
+     */
+    public boolean isProcedure() {
+        return procedureParameters != null;
+    }
+
+    /**
+     * Returns the parameters of a stored procedure.
+     *
+     * @return the parameters, or {@code null} if this is not a stored
+     *         procedure
+     */
+    public ProcedureParameter[] getProcedureParameters() {
+        return procedureParameters;
+    }
+
+    public int getDynamicResultSets() {
+        return dynamicResultSets;
+    }
+
+    /**
+     * Call the stored procedure.
+     *
+     * @param session the session
+     * @param args the values of the parameters; values of OUT parameters are
+     *            ignored
+     * @param outValues the array to receive values of OUT and INOUT parameters
+     * @return the dynamic result set, or {@code null} if the procedure did not
+     *         return one
+     */
+    public ResultInterface callProcedure(SessionLocal session, Value[] args, Value[] outValues) {
+        load();
+        return javaMethods[0].executeProcedure(session, procedureParameters, args, dynamicResultSets, outValues);
+    }
+
+    /**
+     * Mode of a stored procedure parameter.
+     */
+    public enum ParameterMode {
+
+        /**
+         * Input parameter.
+         */
+        IN,
+
+        /**
+         * Output parameter.
+         */
+        OUT,
+
+        /**
+         * Input and output parameter.
+         */
+        INOUT
+
+    }
+
+    /**
+     * A parameter of a stored procedure.
+     */
+    public static final class ProcedureParameter {
+
+        private final String name;
+        private final ParameterMode mode;
+        private final TypeInfo type;
+
+        public ProcedureParameter(String name, ParameterMode mode, TypeInfo type) {
+            this.name = name;
+            this.mode = mode;
+            this.type = type;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public ParameterMode getMode() {
+            return mode;
+        }
+
+        public TypeInfo getType() {
+            return type;
+        }
+
+    }
+
+    /**
      * There may be multiple Java methods that match a function name.
      * Each method must have a different number of parameters however.
      * This helper class represents one such method.
@@ -321,6 +493,96 @@ public final class FunctionAlias extends UserDefinedFunction {
         @Override
         public String toString() {
             return method.toString();
+        }
+
+        /**
+         * Check whether this method can implement a stored procedure with the
+         * specified parameters. OUT and INOUT parameters must be arrays, and
+         * dynamic result sets must be trailing {@code ResultSet[]} parameters.
+         *
+         * @param parameters the procedure parameters
+         * @param dynamicResultSets the number of dynamic result sets
+         * @return whether this method matches
+         */
+        boolean isProcedureMethod(ProcedureParameter[] parameters, int dynamicResultSets) {
+            if (paramCount != parameters.length + dynamicResultSets) {
+                return false;
+            }
+            Class<?>[] paramClasses = method.getParameterTypes();
+            int p = hasConnectionParam ? 1 : 0;
+            for (ProcedureParameter parameter : parameters) {
+                if (parameter.getMode() != ParameterMode.IN && !paramClasses[p].isArray()) {
+                    return false;
+                }
+                p++;
+            }
+            for (int i = 0; i < dynamicResultSets; i++) {
+                if (paramClasses[p++] != ResultSet[].class) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Call the stored procedure.
+         *
+         * @param session the session
+         * @param parameters the procedure parameters
+         * @param args the values of the parameters
+         * @param dynamicResultSets the number of dynamic result sets
+         * @param outValues the array to receive values of OUT and INOUT
+         *            parameters
+         * @return the dynamic result set, or {@code null}
+         */
+        ResultInterface executeProcedure(SessionLocal session, ProcedureParameter[] parameters, Value[] args,
+                int dynamicResultSets, Value[] outValues) {
+            Class<?>[] paramClasses = method.getParameterTypes();
+            Object[] params = new Object[paramClasses.length];
+            JdbcConnection conn = session.createConnection(false);
+            int offset = 0;
+            if (hasConnectionParam) {
+                params[offset++] = conn;
+            }
+            int parameterCount = parameters.length;
+            for (int i = 0; i < parameterCount; i++) {
+                ProcedureParameter parameter = parameters[i];
+                Class<?> paramClass = paramClasses[offset + i];
+                Value v = args[i];
+                if (parameter.getMode() == ParameterMode.IN) {
+                    if (v == ValueNull.INSTANCE && paramClass.isPrimitive()) {
+                        throw DbException.getInvalidValueException(parameter.getName(), null);
+                    }
+                    params[offset + i] = toJavaObject(v, paramClass, conn);
+                } else {
+                    Class<?> componentClass = paramClass.getComponentType();
+                    Object holder = Array.newInstance(componentClass, 1);
+                    if (parameter.getMode() == ParameterMode.INOUT && v != ValueNull.INSTANCE) {
+                        Array.set(holder, 0, toJavaObject(v, componentClass, conn));
+                    }
+                    params[offset + i] = holder;
+                }
+            }
+            for (int i = 0; i < dynamicResultSets; i++) {
+                params[offset + parameterCount + i] = new ResultSet[1];
+            }
+            invokeProcedure(session, params);
+            for (int i = 0; i < parameterCount; i++) {
+                ProcedureParameter parameter = parameters[i];
+                if (parameter.getMode() != ParameterMode.IN) {
+                    TypeInfo type = parameter.getType();
+                    Object o = Array.get(params[offset + i], 0);
+                    outValues[i] = ValueToObjectConverter.objectToValue(session, o, type.getValueType())
+                            .convertTo(type, session);
+                }
+            }
+            for (int i = 0; i < dynamicResultSets; i++) {
+                ResultSet rs = ((ResultSet[]) params[offset + parameterCount + i])[0];
+                if (rs != null) {
+                    return resultSetToResult(session, rs, Integer.MAX_VALUE);
+                }
+            }
+            return null;
         }
 
         /**
@@ -510,6 +772,51 @@ public final class FunctionAlias extends UserDefinedFunction {
                     throw DbException.convert(e);
                 }
                 return returnValue;
+            } finally {
+                session.setLastIdentity(identity);
+                session.setAutoCommit(old);
+                if (defaultConnection) {
+                    Driver.setDefaultConnection(null);
+                }
+            }
+        }
+
+        private static Object toJavaObject(Value v, Class<?> paramClass, JdbcConnection conn) {
+            if (Value.class.isAssignableFrom(paramClass)) {
+                return v;
+            } else if (v == ValueNull.INSTANCE) {
+                return null;
+            }
+            return ValueToObjectConverter.valueToObject(
+                    (Class<?>) (paramClass.isPrimitive() ? Utils.getNonPrimitiveClass(paramClass) : paramClass), v,
+                    conn);
+        }
+
+        private void invokeProcedure(SessionLocal session, Object[] params) {
+            boolean old = session.getAutoCommit();
+            Value identity = session.getLastIdentity();
+            boolean defaultConnection = session.getDatabase().
+                    getSettings().defaultConnection;
+            try {
+                session.setAutoCommit(false);
+                try {
+                    if (defaultConnection) {
+                        Driver.setDefaultConnection(session.createConnection(false));
+                    }
+                    method.invoke(null, params);
+                } catch (InvocationTargetException e) {
+                    StringBuilder builder = new StringBuilder(method.getName()).append('(');
+                    for (int i = 0, length = params.length; i < length; i++) {
+                        if (i > 0) {
+                            builder.append(", ");
+                        }
+                        builder.append(params[i]);
+                    }
+                    builder.append(')');
+                    throw DbException.convertInvocation(e, builder.toString());
+                } catch (Exception e) {
+                    throw DbException.convert(e);
+                }
             } finally {
                 session.setLastIdentity(identity);
                 session.setAutoCommit(old);

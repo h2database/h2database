@@ -117,6 +117,7 @@ import org.h2.test.jdbc.TestPreparedStatement;
 import org.h2.test.jdbc.TestResultSet;
 import org.h2.test.jdbc.TestSQLXML;
 import org.h2.test.jdbc.TestStatement;
+import org.h2.test.jdbc.TestStoredProcedure;
 import org.h2.test.jdbc.TestTransactionIsolation;
 import org.h2.test.jdbc.TestUpdatableResultSet;
 import org.h2.test.jdbc.TestUrlJavaObjectSerializer;
@@ -872,6 +873,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestPreparedStatement());
             addTest(new TestResultSet());
             addTest(new TestStatement());
+            addTest(new TestStoredProcedure());
             addTest(new TestGetGeneratedKeys());
             addTest(new TestTransactionIsolation());
             addTest(new TestUpdatableResultSet());

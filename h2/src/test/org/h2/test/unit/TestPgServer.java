@@ -88,6 +88,7 @@ public class TestPgServer extends TestDb {
         testPrepareWithUnspecifiedType();
         testOtherPgClients();
         testArray();
+        testArrayParameters();
         testArrayTextEncoding();
         testMalformedMessageLength();
         testBinaryParameters();
@@ -940,11 +941,73 @@ public class TestPgServer extends TestDb {
     }
 
     /**
-     * Tests the text format of ARRAY values on the wire. PostgreSQL quotes an
-     * element when it is empty, contains a delimiter, a brace, a double quote,
-     * a backslash or white space, or matches the word NULL, and keeps an
-     * unquoted NULL for a SQL NULL element.
+     * Tests that ARRAY bound parameters are decoded as arrays, in both the
+     * text and the binary format, the way PostgreSQL clients send them.
      */
+    private void testArrayParameters() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            pgStartup(out, in);
+            pgQuery(out, in, "CREATE TABLE test(id int primary key, vc varchar array, iv int array)");
+            List<String> errors = new ArrayList<>();
+            // 1: a text-format varchar[] parameter
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 0 },
+                        new byte[][] { pgText("1"), pgText("{red,\"gr,een\",blue}"), null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2], vc[3] FROM test WHERE id = 1",
+                        new String[] { "3", "red", "gr,een", "blue" });
+            } catch (IOException e) {
+                errors.add("case 1 failed: " + e.getMessage());
+            }
+            // 2: a text-format varchar[] parameter with NULL and escapes
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 0 },
+                        new byte[][] { pgText("2"), pgText("{\"x \\\"y\\\"\",NULL}"), null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2] IS NULL FROM test WHERE id = 2",
+                        new String[] { "2", "x \"y\"", "t" });
+            } catch (IOException e) {
+                errors.add("case 2 failed: " + e.getMessage());
+            }
+            // 3: a binary-format int[] parameter
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 1 },
+                        new byte[][] { pgText("3"), null,
+                                pgBinaryArray(23, new byte[][] { i32(7), i32(8) }) });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(iv), iv[1], iv[2] FROM test WHERE id = 3",
+                        new String[] { "2", "7", "8" });
+            } catch (IOException e) {
+                errors.add("case 3 failed: " + e.getMessage());
+            }
+            // 4: a binary-format varchar[] parameter with a NULL element
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 1, 0 },
+                        new byte[][] { pgText("4"), pgBinaryArray(1043, new byte[][] { pgText("a b"), null }),
+                                null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2] IS NULL FROM test WHERE id = 4",
+                        new String[] { "2", "a b", "t" });
+            } catch (IOException e) {
+                errors.add("case 4 failed: " + e.getMessage());
+            }
+            assertTrue(String.join("; ", errors), errors.isEmpty());
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+    * Tests the text format of ARRAY values on the wire. PostgreSQL quotes an
+    * element when it is empty, contains a delimiter, a brace, a double quote,
+    * a backslash or white space, or matches the word NULL, and keeps an
+    * unquoted NULL for a SQL NULL element.
+    */
     private void testArrayTextEncoding() throws Exception {
         Server server = createPgServer(
                 "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
@@ -980,6 +1043,111 @@ public class TestPgServer extends TestDb {
             assertTrue(String.join("; ", errors), errors.isEmpty());
         } finally {
             server.stop();
+        }
+    }
+
+    private void checkStrings(DataOutputStream out, DataInputStream in, List<String> errors,
+            String sql, String[] expected) throws IOException {
+        List<String> got;
+        try {
+            got = pgQueryStrings(out, in, sql);
+        } catch (IOException e) {
+            errors.add(sql + " failed: " + e.getMessage());
+            return;
+        }
+        for (int i = 0; i < expected.length; i++) {
+            String actual = i < got.size() ? got.get(i) : "<missing>";
+            if (!expected[i].equals(actual)) {
+                errors.add(sql + ": column " + i + " expected " + expected[i] + " got " + actual);
+            }
+        }
+    }
+
+    private static byte[] i32(int v) {
+        return new byte[] { (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v };
+    }
+
+    private static byte[] pgText(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Builds a one-dimensional PostgreSQL binary array value.
+     */
+    private static byte[] pgBinaryArray(int elementOid, byte[][] elements) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(baos);
+        try {
+            out.writeInt(1); // dimensions
+            out.writeInt(0); // flags: no null bitmaps
+            out.writeInt(elementOid);
+            out.writeInt(elements.length); // items in the dimension
+            out.writeInt(1); // lower bound
+            for (byte[] e : elements) {
+                if (e == null) {
+                    out.writeInt(-1);
+                } else {
+                    out.writeInt(e.length);
+                    out.write(e);
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return baos.toByteArray();
+    }
+
+    private void pgBind(DataOutputStream out, DataInputStream in, String sql, int[] formatCodes,
+            byte[][] params) throws IOException {
+        // Parse with no explicitly declared parameter types
+        byte[] sqlBytes = (sql + "\0").getBytes(StandardCharsets.UTF_8);
+        out.writeByte('P');
+        out.writeInt(4 + 1 + sqlBytes.length + 2);
+        out.writeByte(0); // empty statement name
+        out.write(sqlBytes);
+        out.writeShort(0);
+        // Bind
+        int bindLen = 4 + 1 + 1 + 2 + 2 * formatCodes.length + 2;
+        for (byte[] p : params) {
+            bindLen += 4 + (p == null ? 0 : p.length);
+        }
+        bindLen += 2;
+        out.writeByte('B');
+        out.writeInt(bindLen);
+        out.writeByte(0); // portal
+        out.writeByte(0); // statement
+        out.writeShort(formatCodes.length);
+        for (int f : formatCodes) {
+            out.writeShort(f);
+        }
+        out.writeShort(params.length);
+        for (byte[] p : params) {
+            if (p == null) {
+                out.writeInt(-1);
+            } else {
+                out.writeInt(p.length);
+                out.write(p);
+            }
+        }
+        out.writeShort(0); // no result format codes
+        // Execute
+        out.writeByte('E');
+        out.writeInt(4 + 1 + 4);
+        out.writeByte(0); // portal
+        out.writeInt(0); // all rows
+        // Sync
+        out.writeByte('S');
+        out.writeInt(4);
+        out.flush();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            if (type == 'E') {
+                throw new IOException("extended protocol error: " + pgErrorText(payload));
+            } else if (type == 'Z') {
+                return;
+            }
+            // 1 (ParseComplete), 2 (BindComplete), C, n, S, K, N
         }
     }
 
@@ -1036,7 +1204,9 @@ public class TestPgServer extends TestDb {
                 for (int i = 0; i < cols; i++) {
                     int len = readInt(payload, pos);
                     pos += 4;
-                    if (len >= 0) {
+                    if (len < 0) {
+                        strings.add("<NULL>");
+                    } else {
                         strings.add(new String(payload, pos, len, StandardCharsets.UTF_8));
                         pos += len;
                     }
@@ -1048,7 +1218,7 @@ public class TestPgServer extends TestDb {
             case 'Z': // ReadyForQuery
                 return strings;
             default:
-                // T, C, 1, n, S, K, N - not interesting here
+                // T, C, 1, 2, n, S, K, N - not interesting here
             }
         }
     }
@@ -1077,6 +1247,8 @@ public class TestPgServer extends TestDb {
             i = end + 1;
             if (field == 'M') {
                 sb.append(value);
+            } else if (field == 'C') {
+                sb.append(" (SQLSTATE ").append(value).append(')');
             }
         }
         return sb.toString();

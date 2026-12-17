@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TimeZone;
@@ -88,6 +89,7 @@ public class TestPgServer extends TestDb {
         testOtherPgClients();
         testArray();
         testArrayParameters();
+        testArrayTextEncoding();
         testMalformedMessageLength();
         testBinaryParameters();
         testBinaryResults();
@@ -993,6 +995,50 @@ public class TestPgServer extends TestDb {
                         new String[] { "2", "a b", "t" });
             } catch (IOException e) {
                 errors.add("case 4 failed: " + e.getMessage());
+            }
+            assertTrue(String.join("; ", errors), errors.isEmpty());
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+    * Tests the text format of ARRAY values on the wire. PostgreSQL quotes an
+    * element when it is empty, contains a delimiter, a brace, a double quote,
+    * a backslash or white space, or matches the word NULL, and keeps an
+    * unquoted NULL for a SQL NULL element.
+    */
+    private void testArrayTextEncoding() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            pgStartup(out, in);
+            pgQuery(out, in, "CREATE TABLE test(id int primary key, x1 varchar array)");
+            pgQuery(out, in, "INSERT INTO test VALUES (1, ARRAY['NULL', 'x']), "
+                    + "(2, ARRAY['null', 'x']), (3, ARRAY['C:\\temp\\', 'x']), "
+                    + "(4, ARRAY['\\\\', 'x']), (5, ARRAY['', 'x']), (6, ARRAY['ok', 'also ok'])");
+            pgQuery(out, in, "INSERT INTO test VALUES (7, ARRAY['a', NULL])");
+            List<String> got = pgQueryStrings(out, in,
+                    "SELECT x1 FROM test WHERE id <= 6 ORDER BY id");
+            String[] expected = { "{\"NULL\",x}", "{\"null\",x}", "{\"C:\\\\temp\\\\\",x}",
+                    "{\"\\\\\\\\\",x}", "{\"\",x}", "{ok,\"also ok\"}" };
+            List<String> errors = new ArrayList<>();
+            for (int i = 0; i < expected.length; i++) {
+                String actual = i < got.size() ? got.get(i) : "<missing>";
+                if (!expected[i].equals(actual)) {
+                    errors.add("row " + (i + 1) + " expected " + expected[i] + " got " + actual);
+                }
+            }
+            try {
+                got = pgQueryStrings(out, in, "SELECT x1 FROM test WHERE id = 7");
+                if (got.size() != 1 || !"{a,NULL}".equals(got.get(0))) {
+                    errors.add("row 7 expected {a,NULL} got " + got);
+                }
+            } catch (IOException e) {
+                errors.add("row 7 failed: " + e.getMessage());
             }
             assertTrue(String.join("; ", errors), errors.isEmpty());
         } finally {

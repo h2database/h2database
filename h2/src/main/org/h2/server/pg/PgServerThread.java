@@ -1048,6 +1048,7 @@ public final class PgServerThread implements Runnable {
                 readFully(d);
                 value = readArrayBinary(new DataInputStream(new ByteArrayInputStream(d)), paramLen);
                 break;
+            }    
             case PgServer.PG_TYPE_BOOL:
                 checkParamLength(1, paramLen);
                 value = ValueBoolean.get(readByte() != 0);

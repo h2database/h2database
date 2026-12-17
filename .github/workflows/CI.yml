@@ -22,6 +22,7 @@ jobs:
       with:
         java-version: ${{ matrix.java-version }}
         distribution: temurin
+        cache: maven
     - name: Test
       run: |
         cd h2

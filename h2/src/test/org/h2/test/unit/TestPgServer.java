@@ -5,13 +5,17 @@
  */
 package org.h2.test.unit;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Date;
@@ -25,7 +29,12 @@ import java.sql.Statement;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TimeZone;
@@ -40,6 +49,8 @@ import org.h2.test.TestBase;
 import org.h2.test.TestDb;
 import org.h2.tools.Server;
 import org.h2.util.DateTimeUtils;
+import org.h2.value.TypeInfo;
+import org.h2.value.Value;
 
 /**
  * Tests the PostgreSQL server protocol compliant implementation.
@@ -77,7 +88,18 @@ public class TestPgServer extends TestDb {
         testPrepareWithUnspecifiedType();
         testOtherPgClients();
         testArray();
+        testArrayParameters();
+        testArrayTextEncoding();
         testMalformedMessageLength();
+        testBinaryParameters();
+        testBinaryResults();
+        testUuidResults();
+        testTypeMapping();
+        testRowDescription();
+        testTextJsonParameters();
+        testSkipUntilSync();
+        testTimestampWithTimeZone();
+        testBeginWithIsolationLevel();
         testDateBC();
     }
 
@@ -918,6 +940,320 @@ public class TestPgServer extends TestDb {
         }
     }
 
+    /**
+     * Tests that ARRAY bound parameters are decoded as arrays, in both the
+     * text and the binary format, the way PostgreSQL clients send them.
+     */
+    private void testArrayParameters() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            pgStartup(out, in);
+            pgQuery(out, in, "CREATE TABLE test(id int primary key, vc varchar array, iv int array)");
+            List<String> errors = new ArrayList<>();
+            // 1: a text-format varchar[] parameter
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 0 },
+                        new byte[][] { pgText("1"), pgText("{red,\"gr,een\",blue}"), null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2], vc[3] FROM test WHERE id = 1",
+                        new String[] { "3", "red", "gr,een", "blue" });
+            } catch (IOException e) {
+                errors.add("case 1 failed: " + e.getMessage());
+            }
+            // 2: a text-format varchar[] parameter with NULL and escapes
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 0 },
+                        new byte[][] { pgText("2"), pgText("{\"x \\\"y\\\"\",NULL}"), null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2] IS NULL FROM test WHERE id = 2",
+                        new String[] { "2", "x \"y\"", "t" });
+            } catch (IOException e) {
+                errors.add("case 2 failed: " + e.getMessage());
+            }
+            // 3: a binary-format int[] parameter
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 0, 1 },
+                        new byte[][] { pgText("3"), null,
+                                pgBinaryArray(23, new byte[][] { i32(7), i32(8) }) });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(iv), iv[1], iv[2] FROM test WHERE id = 3",
+                        new String[] { "2", "7", "8" });
+            } catch (IOException e) {
+                errors.add("case 3 failed: " + e.getMessage());
+            }
+            // 4: a binary-format varchar[] parameter with a NULL element
+            try {
+                pgBind(out, in, "INSERT INTO test VALUES (?, ?, ?)", new int[] { 0, 1, 0 },
+                        new byte[][] { pgText("4"), pgBinaryArray(1043, new byte[][] { pgText("a b"), null }),
+                                null });
+                checkStrings(out, in, errors,
+                        "SELECT CARDINALITY(vc), vc[1], vc[2] IS NULL FROM test WHERE id = 4",
+                        new String[] { "2", "a b", "t" });
+            } catch (IOException e) {
+                errors.add("case 4 failed: " + e.getMessage());
+            }
+            assertTrue(String.join("; ", errors), errors.isEmpty());
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+    * Tests the text format of ARRAY values on the wire. PostgreSQL quotes an
+    * element when it is empty, contains a delimiter, a brace, a double quote,
+    * a backslash or white space, or matches the word NULL, and keeps an
+    * unquoted NULL for a SQL NULL element.
+    */
+    private void testArrayTextEncoding() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            pgStartup(out, in);
+            pgQuery(out, in, "CREATE TABLE test(id int primary key, x1 varchar array)");
+            pgQuery(out, in, "INSERT INTO test VALUES (1, ARRAY['NULL', 'x']), "
+                    + "(2, ARRAY['null', 'x']), (3, ARRAY['C:\\temp\\', 'x']), "
+                    + "(4, ARRAY['\\\\', 'x']), (5, ARRAY['', 'x']), (6, ARRAY['ok', 'also ok'])");
+            pgQuery(out, in, "INSERT INTO test VALUES (7, ARRAY['a', NULL])");
+            List<String> got = pgQueryStrings(out, in,
+                    "SELECT x1 FROM test WHERE id <= 6 ORDER BY id");
+            String[] expected = { "{\"NULL\",x}", "{\"null\",x}", "{\"C:\\\\temp\\\\\",x}",
+                    "{\"\\\\\\\\\",x}", "{\"\",x}", "{ok,\"also ok\"}" };
+            List<String> errors = new ArrayList<>();
+            for (int i = 0; i < expected.length; i++) {
+                String actual = i < got.size() ? got.get(i) : "<missing>";
+                if (!expected[i].equals(actual)) {
+                    errors.add("row " + (i + 1) + " expected " + expected[i] + " got " + actual);
+                }
+            }
+            try {
+                got = pgQueryStrings(out, in, "SELECT x1 FROM test WHERE id = 7");
+                if (got.size() != 1 || !"{a,NULL}".equals(got.get(0))) {
+                    errors.add("row 7 expected {a,NULL} got " + got);
+                }
+            } catch (IOException e) {
+                errors.add("row 7 failed: " + e.getMessage());
+            }
+            assertTrue(String.join("; ", errors), errors.isEmpty());
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void checkStrings(DataOutputStream out, DataInputStream in, List<String> errors,
+            String sql, String[] expected) throws IOException {
+        List<String> got;
+        try {
+            got = pgQueryStrings(out, in, sql);
+        } catch (IOException e) {
+            errors.add(sql + " failed: " + e.getMessage());
+            return;
+        }
+        for (int i = 0; i < expected.length; i++) {
+            String actual = i < got.size() ? got.get(i) : "<missing>";
+            if (!expected[i].equals(actual)) {
+                errors.add(sql + ": column " + i + " expected " + expected[i] + " got " + actual);
+            }
+        }
+    }
+
+    private static byte[] i32(int v) {
+        return new byte[] { (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v };
+    }
+
+    private static byte[] pgText(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Builds a one-dimensional PostgreSQL binary array value.
+     */
+    private static byte[] pgBinaryArray(int elementOid, byte[][] elements) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(baos);
+        try {
+            out.writeInt(1); // dimensions
+            out.writeInt(0); // flags: no null bitmaps
+            out.writeInt(elementOid);
+            out.writeInt(elements.length); // items in the dimension
+            out.writeInt(1); // lower bound
+            for (byte[] e : elements) {
+                if (e == null) {
+                    out.writeInt(-1);
+                } else {
+                    out.writeInt(e.length);
+                    out.write(e);
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return baos.toByteArray();
+    }
+
+    private void pgBind(DataOutputStream out, DataInputStream in, String sql, int[] formatCodes,
+            byte[][] params) throws IOException {
+        // Parse with no explicitly declared parameter types
+        byte[] sqlBytes = (sql + "\0").getBytes(StandardCharsets.UTF_8);
+        out.writeByte('P');
+        out.writeInt(4 + 1 + sqlBytes.length + 2);
+        out.writeByte(0); // empty statement name
+        out.write(sqlBytes);
+        out.writeShort(0);
+        // Bind
+        int bindLen = 4 + 1 + 1 + 2 + 2 * formatCodes.length + 2;
+        for (byte[] p : params) {
+            bindLen += 4 + (p == null ? 0 : p.length);
+        }
+        bindLen += 2;
+        out.writeByte('B');
+        out.writeInt(bindLen);
+        out.writeByte(0); // portal
+        out.writeByte(0); // statement
+        out.writeShort(formatCodes.length);
+        for (int f : formatCodes) {
+            out.writeShort(f);
+        }
+        out.writeShort(params.length);
+        for (byte[] p : params) {
+            if (p == null) {
+                out.writeInt(-1);
+            } else {
+                out.writeInt(p.length);
+                out.write(p);
+            }
+        }
+        out.writeShort(0); // no result format codes
+        // Execute
+        out.writeByte('E');
+        out.writeInt(4 + 1 + 4);
+        out.writeByte(0); // portal
+        out.writeInt(0); // all rows
+        // Sync
+        out.writeByte('S');
+        out.writeInt(4);
+        out.flush();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            if (type == 'E') {
+                throw new IOException("extended protocol error: " + pgErrorText(payload));
+            } else if (type == 'Z') {
+                return;
+            }
+            // 1 (ParseComplete), 2 (BindComplete), C, n, S, K, N
+        }
+    }
+
+    private void pgStartup(DataOutputStream out, DataInputStream in) throws IOException {
+        byte[] pairs = "user\0sa\0database\0pgserver\0".getBytes(StandardCharsets.UTF_8);
+        out.writeInt(8 + pairs.length + 1);
+        out.writeInt(196608); // protocol 3.0
+        out.write(pairs);
+        out.writeByte(0);
+        out.flush();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            if (type == 'E') {
+                throw new IOException("startup error: " + pgErrorText(payload));
+            } else if (type == 'R') {
+                int code = readInt(payload, 0);
+                if (code == 3) { // AuthenticationCleartextPassword
+                    byte[] pw = "sa\0".getBytes(StandardCharsets.UTF_8);
+                    out.writeByte('p');
+                    out.writeInt(4 + pw.length);
+                    out.write(pw);
+                    out.flush();
+                } else if (code != 0) {
+                    throw new IOException("unexpected authentication code " + code);
+                }
+            } else if (type == 'Z') {
+                return;
+            } else if (type != 'S' && type != 'K' && type != 'N') {
+                throw new IOException("unexpected message '" + (char) type + "' during startup");
+            }
+        }
+    }
+
+    private void pgQuery(DataOutputStream out, DataInputStream in, String sql) throws IOException {
+        pgQueryStrings(out, in, sql);
+    }
+
+    private List<String> pgQueryStrings(DataOutputStream out, DataInputStream in, String sql)
+            throws IOException {
+        byte[] b = (sql + "\0").getBytes(StandardCharsets.UTF_8);
+        out.writeByte('Q');
+        out.writeInt(4 + b.length);
+        out.write(b);
+        out.flush();
+        List<String> strings = new ArrayList<>();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            switch (type) {
+            case 'D': { // DataRow
+                int pos = 2;
+                int cols = ((payload[0] & 0xff) << 8) | (payload[1] & 0xff);
+                for (int i = 0; i < cols; i++) {
+                    int len = readInt(payload, pos);
+                    pos += 4;
+                    if (len < 0) {
+                        strings.add("<NULL>");
+                    } else {
+                        strings.add(new String(payload, pos, len, StandardCharsets.UTF_8));
+                        pos += len;
+                    }
+                }
+                break;
+            }
+            case 'E':
+                throw new IOException("query error: " + pgErrorText(payload));
+            case 'Z': // ReadyForQuery
+                return strings;
+            default:
+                // T, C, 1, 2, n, S, K, N - not interesting here
+            }
+        }
+    }
+
+    private byte[] readMessage(DataInputStream in, int type) throws IOException {
+        int len = in.readInt();
+        byte[] payload = new byte[len - 4];
+        in.readFully(payload);
+        return payload;
+    }
+
+    private static int readInt(byte[] p, int pos) {
+        return ((p[pos] & 0xff) << 24) | ((p[pos + 1] & 0xff) << 16) | ((p[pos + 2] & 0xff) << 8)
+                | (p[pos + 3] & 0xff);
+    }
+
+    private static String pgErrorText(byte[] p) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < p.length;) {
+            char field = (char) (p[i++] & 0xff);
+            int end = i;
+            while (end < p.length && p[end] != 0) {
+                end++;
+            }
+            String value = new String(p, i, end - i, StandardCharsets.UTF_8);
+            i = end + 1;
+            if (field == 'M') {
+                sb.append(value);
+            } else if (field == 'C') {
+                sb.append(" (SQLSTATE ").append(value).append(')');
+            }
+        }
+        return sb.toString();
+    }
+
     private void testMalformedMessageLength() throws Exception {
         PrintStream oldOut = System.out, oldErr = System.err;
         ByteArrayOutputStream err = new ByteArrayOutputStream();
@@ -952,7 +1288,7 @@ public class TestPgServer extends TestDb {
             assertEquals(-1, socket.getInputStream().read());
         }
     }
-
+    
     private void testDateBC() throws SQLException {
         if (!getPgJdbcDriver()) {
             return;
@@ -988,5 +1324,422 @@ public class TestPgServer extends TestDb {
         }
     }
 
+    private void testBinaryParameters() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            assertEquals("TRUE", client.castToText(PgServer.PG_TYPE_BOOL, new byte[] { 1 }));
+            assertEquals("FALSE", client.castToText(PgServer.PG_TYPE_BOOL, new byte[] { 0 }));
+            assertEquals("01234567-89ab-cdef-fedc-ba9876543210", client.castToText(PgServer.PG_TYPE_UUID,
+                    longs(0x0123456789abcdefL, 0xfedcba9876543210L)));
+            // a JSON string value would be returned quoted and escaped
+            byte[] json = "{\"a\":1}".getBytes(StandardCharsets.UTF_8);
+            assertEquals("{\"a\":1}", client.castToText(PgServer.PG_TYPE_JSON, json));
+            byte[] jsonb = "\1{\"a\":1}".getBytes(StandardCharsets.UTF_8);
+            assertEquals("{\"a\":1}", client.castToText(PgServer.PG_TYPE_JSONB, jsonb));
+            // unsupported jsonb version
+            assertEquals("1EZ", client.query("SELECT CAST(? AS VARCHAR)", PgServer.PG_TYPE_JSONB,
+                    new byte[] { 2, '1' }, false));
+            // empty jsonb
+            assertEquals("1EZ", client.query("SELECT CAST(? AS VARCHAR)", PgServer.PG_TYPE_JSONB, new byte[0], false));
+            // days since 2000-01-01
+            assertEquals("2000-01-01", client.castToText(PgServer.PG_TYPE_DATE, ints(0)));
+            assertEquals("1999-12-31", client.castToText(PgServer.PG_TYPE_DATE, ints(-1)));
+            // microseconds since midnight
+            assertEquals("01:02:03.000004", client.castToText(PgServer.PG_TYPE_TIME, longs(3_723_000_004L)));
+            // microseconds since 2000-01-01 00:00:00
+            assertEquals("2000-01-02 00:00:00.000001",
+                    client.castToText(PgServer.PG_TYPE_TIMESTAMP, longs(86_400_000_001L)));
+            assertEquals("1999-12-31 23:59:59.999999",
+                    client.castToText(PgServer.PG_TYPE_TIMESTAMP, longs(-1L)));
+            assertEquals("1999-12-31 23:59:59+00",
+                    client.castToText(PgServer.PG_TYPE_TIMESTAMPTZ, longs(-1_000_000L)));
+            // wrong lengths are rejected
+            for (int type : new int[] { PgServer.PG_TYPE_BOOL, PgServer.PG_TYPE_UUID, PgServer.PG_TYPE_DATE,
+                    PgServer.PG_TYPE_TIME, PgServer.PG_TYPE_TIMESTAMP, PgServer.PG_TYPE_TIMESTAMPTZ }) {
+                assertEquals("1EZ", client.query("SELECT CAST(? AS VARCHAR)", type, new byte[3], false));
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testBinaryResults() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            assertEquals("12DCZ", client.query("SELECT CAST('text' AS VARCHAR)", 0, null, true));
+            assertEquals("text", new String(client.value, StandardCharsets.UTF_8));
+            // 2000-01-01 00:30:00+02 is 1999-12-31 22:30:00 UTC
+            client.query("SELECT TIMESTAMP WITH TIME ZONE '2000-01-01 00:30:00+02'", 0, null, true);
+            assertEquals(longs(-5_400_000_000L), client.value);
+            // 1999-12-31 23:30:00-05 is 2000-01-01 04:30:00 UTC
+            client.query("SELECT TIMESTAMP WITH TIME ZONE '1999-12-31 23:30:00-05'", 0, null, true);
+            assertEquals(longs(16_200_000_000L), client.value);
+            // dates and times are sent as integers
+            assertEquals("on", client.parameters.get("integer_datetimes"));
+            client.query("SELECT TIME '01:02:03'", 0, null, true);
+            assertEquals(longs(3_723_000_000L), client.value);
+            client.query("SELECT TIMESTAMP '2000-01-02 00:00:01'", 0, null, true);
+            assertEquals(longs(86_401_000_000L), client.value);
+            client.query("SELECT TIME WITH TIME ZONE '00:00:01+01'", 0, null, true);
+            ByteArrayOutputStream timeTz = new ByteArrayOutputStream();
+            timeTz.write(longs(1_000_000L));
+            timeTz.write(ints(-3_600));
+            assertEquals(timeTz.toByteArray(), client.value);
+            // types whose binary form is the same as their text form
+            String[][] textual = {
+                    { "CAST('abc' AS TEXT)", "abc" },
+                    { "CAST('abc' AS CHAR(3))", "abc" },
+                    { "JSON '[1]'", "[1]" },
+                    { "INTERVAL '1' DAY", "INTERVAL '1' DAY" } };
+            for (String[] test : textual) {
+                client.query("SELECT " + test[0], 0, null, true);
+                assertEquals(test[1], new String(client.value, StandardCharsets.UTF_8));
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testUuidResults() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            String sql = "SELECT CAST('01234567-89ab-cdef-fedc-ba9876543210' AS UUID)";
+            client.query(sql, 0, null, true);
+            assertEquals(longs(0x0123456789abcdefL, 0xfedcba9876543210L), client.value);
+            client.query(sql, 0, null, false);
+            assertEquals("01234567-89ab-cdef-fedc-ba9876543210",
+                    new String(client.value, StandardCharsets.UTF_8));
+            assertEquals(PgServer.PG_TYPE_UUID, PgServer.convertType(TypeInfo.TYPE_UUID));
+            assertEquals("uuid", PgServer.formatType(PgServer.PG_TYPE_UUID));
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testSkipUntilSync() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            // Bind and Execute after the failed Parse are ignored
+            assertEquals("EZ", client.query("SELECT * FROM missing", 0, null, false));
+            assertEquals("TRUE", client.castToText(PgServer.PG_TYPE_BOOL, new byte[] { 1 }));
+            // protocol errors also skip, and are terminated by an empty field
+            client.execute("missing");
+            client.execute("missing");
+            client.sync();
+            assertEquals("EZ", client.readUntilReady());
+            assertEquals(0, client.error[client.error.length - 1]);
+            assertEquals(0, client.error[client.error.length - 2]);
+            // a simple query is processed even before Sync
+            client.execute("missing");
+            client.sendQuery("SELECT 1");
+            assertEquals("ETDCZ", client.readUntilReady());
+            // so is Terminate
+            client.execute("missing");
+            client.terminate();
+            client.expectClose("E");
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testTimestampWithTimeZone() throws SQLException {
+        if (!getPgJdbcDriver()) {
+            return;
+        }
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Connection conn = DriverManager.getConnection("jdbc:postgresql://localhost:5535/pgserver", "sa", "sa");
+                Statement stat = conn.createStatement()) {
+            stat.execute("SET TIME ZONE 'GMT+05:30'");
+            try (ResultSet rs = stat.executeQuery("SELECT TIMESTAMP WITH TIME ZONE '2001-10-30 00:30:00+02'")) {
+                assertTrue(rs.next());
+                assertEquals("2001-10-30 04:00:00+05:30", rs.getString(1));
+                assertTrue(OffsetDateTime.parse("2001-10-29T22:30:00Z").toInstant()
+                        .equals(rs.getTimestamp(1).toInstant()));
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testBeginWithIsolationLevel() throws SQLException {
+        if (!getPgJdbcDriver()) {
+            return;
+        }
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Connection conn = DriverManager.getConnection("jdbc:postgresql://localhost:5535/pgserver", "sa", "sa");
+                Statement stat = conn.createStatement()) {
+            for (String level : new String[] { "READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SNAPSHOT",
+                    "SERIALIZABLE" }) {
+                // extra whitespace and a semicolon are accepted
+                stat.execute("BEGIN  TRANSACTION ISOLATION LEVEL  " + level.replace(" ", "  ") + " ;");
+                try (ResultSet rs = stat.executeQuery("SELECT ISOLATION_LEVEL FROM INFORMATION_SCHEMA.SESSIONS "
+                        + "WHERE SESSION_ID = SESSION_ID()")) {
+                    assertTrue(rs.next());
+                    assertEquals(level, rs.getString(1));
+                }
+                stat.execute("COMMIT");
+            }
+            // unsupported variants are errors, and the connection remains usable
+            for (String level : new String[] { "BOGUS", "SERIALIZABLE, READ ONLY" }) {
+                try {
+                    stat.execute("BEGIN TRANSACTION ISOLATION LEVEL " + level);
+                    fail();
+                } catch (SQLException e) {
+                    assertEquals("42000", e.getSQLState());
+                }
+            }
+            try (ResultSet rs = stat.executeQuery("SELECT 1")) {
+                assertTrue(rs.next());
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testTypeMapping() {
+        assertEquals(PgServer.PG_TYPE_UUID, PgServer.convertType(TypeInfo.TYPE_UUID));
+        assertEquals(PgServer.PG_TYPE_JSON, PgServer.convertType(TypeInfo.TYPE_JSON));
+        assertEquals(PgServer.PG_TYPE_VARCHAR, PgServer.convertType(TypeInfo.TYPE_VARCHAR_IGNORECASE));
+        assertEquals(PgServer.PG_TYPE_VARCHAR, PgServer.convertType(TypeInfo.getTypeInfo(Value.ENUM)));
+        assertEquals(PgServer.PG_TYPE_BYTEA, PgServer.convertType(TypeInfo.getTypeInfo(Value.BLOB)));
+        assertEquals("uuid", PgServer.formatType(PgServer.PG_TYPE_UUID));
+        assertEquals("json", PgServer.formatType(PgServer.PG_TYPE_JSON));
+    }
+
+    private void testRowDescription() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            // statements that are rewritten by the server still work
+            client.sendQuery("set client_encoding to 'UTF8'");
+            assertTrue(client.readUntilReady().endsWith("CZ"));
+            client.sendQuery("SELECT CAST(NULL AS UUID)");
+            client.readUntilReady();
+            assertEquals(PgServer.PG_TYPE_UUID, client.columnType);
+            assertEquals(16, client.columnSize);
+            client.sendQuery("SELECT JSON '1'");
+            client.readUntilReady();
+            assertEquals(PgServer.PG_TYPE_JSON, client.columnType);
+            client.sendQuery("SELECT CAST('a' AS ENUM('a'))");
+            client.readUntilReady();
+            assertEquals(PgServer.PG_TYPE_VARCHAR, client.columnType);
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testTextJsonParameters() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (PgClient client = new PgClient(server.getPort())) {
+            client.textParameters = true;
+            byte[] json = "{\"a\":1}".getBytes(StandardCharsets.UTF_8);
+            for (int type : new int[] { PgServer.PG_TYPE_JSON, PgServer.PG_TYPE_JSONB }) {
+                // a JSON string value would be returned quoted and escaped
+                assertEquals("{\"a\":1}", client.castToText(type, json));
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static byte[] ints(int value) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new DataOutputStream(bytes).writeInt(value);
+        return bytes.toByteArray();
+    }
+
+    private static byte[] longs(long... values) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        for (long value : values) {
+            out.writeLong(value);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * A minimal protocol client, for the formats that PgJDBC does not send or request.
+     */
+    private final class PgClient implements AutoCloseable {
+
+        /**
+         * The first column of the last data row.
+         */
+        byte[] value;
+
+        /**
+         * The body of the last error response.
+         */
+        byte[] error;
+
+        /**
+         * The type and size of the first column of the last row description.
+         */
+        int columnType, columnSize;
+
+        /**
+         * Whether parameters are sent in text format.
+         */
+        boolean textParameters;
+
+        /**
+         * The parameter status values sent by the server.
+         */
+        final HashMap<String, String> parameters = new HashMap<>();
+
+        private final Socket socket;
+        private final DataInputStream in;
+        private final DataOutputStream out;
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private final DataOutputStream message = new DataOutputStream(buffer);
+
+        PgClient(int port) throws IOException {
+            socket = new Socket(InetAddress.getLoopbackAddress(), port);
+            socket.setSoTimeout(10_000);
+            in = new DataInputStream(socket.getInputStream());
+            out = new DataOutputStream(socket.getOutputStream());
+            // protocol version 3.0
+            message.writeInt(196_608);
+            writeString("user");
+            writeString("sa");
+            writeString("database");
+            writeString("pgserver");
+            message.write(0);
+            send(0);
+            readUntilReady();
+            // password
+            writeString("sa");
+            send('p');
+            readUntilReady();
+        }
+
+        String castToText(int type, byte[] parameter) throws IOException {
+            query("SELECT CAST(? AS VARCHAR)", type, parameter, false);
+            return new String(value, StandardCharsets.UTF_8);
+        }
+
+        /**
+         * Sends Parse, Bind, Execute and Sync.
+         *
+         * @return the types of the received messages
+         */
+        String query(String sql, int type, byte[] parameter, boolean binaryResult) throws IOException {
+            value = null;
+            writeString("");
+            writeString(sql);
+            message.writeShort(parameter == null ? 0 : 1);
+            if (parameter != null) {
+                message.writeInt(type);
+            }
+            send('P');
+            writeString("");
+            writeString("");
+            // the format of all parameters
+            message.writeShort(1);
+            message.writeShort(textParameters ? 0 : 1);
+            message.writeShort(parameter == null ? 0 : 1);
+            if (parameter != null) {
+                message.writeInt(parameter.length);
+                message.write(parameter);
+            }
+            message.writeShort(1);
+            message.writeShort(binaryResult ? 1 : 0);
+            send('B');
+            execute("");
+            sync();
+            return readUntilReady();
+        }
+
+        void execute(String portal) throws IOException {
+            writeString(portal);
+            message.writeInt(0);
+            send('E');
+        }
+
+        void sync() throws IOException {
+            send('S');
+        }
+
+        void sendQuery(String sql) throws IOException {
+            writeString(sql);
+            send('Q');
+        }
+
+        void terminate() throws IOException {
+            send('X');
+        }
+
+        void expectClose(String types) throws IOException {
+            for (int i = 0; i < types.length(); i++) {
+                assertEquals(types.charAt(i), (char) in.readUnsignedByte());
+                in.readFully(new byte[in.readInt() - 4]);
+            }
+            assertEquals(-1, in.read());
+        }
+
+        private void writeString(String s) throws IOException {
+            message.write(s.getBytes(StandardCharsets.UTF_8));
+            message.write(0);
+        }
+
+        private void send(int type) throws IOException {
+            if (type != 0) {
+                out.write(type);
+            }
+            out.writeInt(buffer.size() + 4);
+            buffer.writeTo(out);
+            buffer.reset();
+            out.flush();
+        }
+
+        String readUntilReady() throws IOException {
+            StringBuilder types = new StringBuilder();
+            char type;
+            byte[] body;
+            do {
+                type = (char) in.readUnsignedByte();
+                body = new byte[in.readInt() - 4];
+                in.readFully(body);
+                if (type == 'D') {
+                    DataInputStream row = new DataInputStream(new ByteArrayInputStream(body));
+                    row.readShort();
+                    int length = row.readInt();
+                    value = new byte[Math.max(length, 0)];
+                    row.readFully(value);
+                } else if (type == 'E') {
+                    error = body;
+                } else if (type == 'S') {
+                    String[] status = new String(body, StandardCharsets.UTF_8).split("\0");
+                    parameters.put(status[0], status.length > 1 ? status[1] : "");
+                } else if (type == 'T') {
+                    DataInputStream row = new DataInputStream(new ByteArrayInputStream(body));
+                    row.readShort();
+                    while (row.read() > 0) {
+                        // skip the column name
+                    }
+                    // table object ID and attribute number
+                    row.readInt();
+                    row.readShort();
+                    columnType = row.readInt();
+                    columnSize = row.readShort();
+                }
+                types.append(type);
+                // cleartext password request
+            } while (type != 'Z' && !(type == 'R' && body.length == 4 && body[3] == 3));
+            return types.toString();
+        }
+
+        @Override
+        public void close() throws IOException {
+            socket.close();
+        }
+    }
 
 }

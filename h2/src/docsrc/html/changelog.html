@@ -22,6 +22,8 @@ Change Log
 <h2>Next Version (unreleased)</h2>
 <ul>
     <li>Issue #4318: Nested IN subqueries are very slow after the transaction changed their tables</li>
+    <li>LIKE with a pattern from a column returns NULL for all rows after a row whose pattern ends with the escape character</li>
+    <li>INTERSECT returns duplicate rows when the right query has FETCH, OFFSET or DISTINCT ON</li>
     <li>JOIN ... USING or NATURAL JOIN on a common column of a previous RIGHT JOIN compares the column
     of the wrong table</li>
     <li>Issue #4471: Self-referencing foreign keys are not updated when multiple primary keys change</li>

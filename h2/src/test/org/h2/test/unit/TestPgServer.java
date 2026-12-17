@@ -6,7 +6,9 @@
 package org.h2.test.unit;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
@@ -26,6 +28,9 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TimeZone;
@@ -77,6 +82,7 @@ public class TestPgServer extends TestDb {
         testPrepareWithUnspecifiedType();
         testOtherPgClients();
         testArray();
+        testArrayTextEncoding();
         testMalformedMessageLength();
         testDateBC();
     }
@@ -916,6 +922,149 @@ public class TestPgServer extends TestDb {
         } finally {
             server.stop();
         }
+    }
+
+    /**
+     * Tests the text format of ARRAY values on the wire. PostgreSQL quotes an
+     * element when it is empty, contains a delimiter, a brace, a double quote,
+     * a backslash or white space, or matches the word NULL, and keeps an
+     * unquoted NULL for a SQL NULL element.
+     */
+    private void testArrayTextEncoding() throws Exception {
+        Server server = createPgServer(
+                "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getPort())) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            pgStartup(out, in);
+            pgQuery(out, in, "CREATE TABLE test(id int primary key, x1 varchar array)");
+            pgQuery(out, in, "INSERT INTO test VALUES (1, ARRAY['NULL', 'x']), "
+                    + "(2, ARRAY['null', 'x']), (3, ARRAY['C:\\temp\\', 'x']), "
+                    + "(4, ARRAY['\\\\', 'x']), (5, ARRAY['', 'x']), (6, ARRAY['ok', 'also ok'])");
+            pgQuery(out, in, "INSERT INTO test VALUES (7, ARRAY['a', NULL])");
+            List<String> got = pgQueryStrings(out, in,
+                    "SELECT x1 FROM test WHERE id <= 6 ORDER BY id");
+            String[] expected = { "{\"NULL\",x}", "{\"null\",x}", "{\"C:\\\\temp\\\\\",x}",
+                    "{\"\\\\\\\\\",x}", "{\"\",x}", "{ok,\"also ok\"}" };
+            List<String> errors = new ArrayList<>();
+            for (int i = 0; i < expected.length; i++) {
+                String actual = i < got.size() ? got.get(i) : "<missing>";
+                if (!expected[i].equals(actual)) {
+                    errors.add("row " + (i + 1) + " expected " + expected[i] + " got " + actual);
+                }
+            }
+            try {
+                got = pgQueryStrings(out, in, "SELECT x1 FROM test WHERE id = 7");
+                if (got.size() != 1 || !"{a,NULL}".equals(got.get(0))) {
+                    errors.add("row 7 expected {a,NULL} got " + got);
+                }
+            } catch (IOException e) {
+                errors.add("row 7 failed: " + e.getMessage());
+            }
+            assertTrue(String.join("; ", errors), errors.isEmpty());
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void pgStartup(DataOutputStream out, DataInputStream in) throws IOException {
+        byte[] pairs = "user\0sa\0database\0pgserver\0".getBytes(StandardCharsets.UTF_8);
+        out.writeInt(8 + pairs.length + 1);
+        out.writeInt(196608); // protocol 3.0
+        out.write(pairs);
+        out.writeByte(0);
+        out.flush();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            if (type == 'E') {
+                throw new IOException("startup error: " + pgErrorText(payload));
+            } else if (type == 'R') {
+                int code = readInt(payload, 0);
+                if (code == 3) { // AuthenticationCleartextPassword
+                    byte[] pw = "sa\0".getBytes(StandardCharsets.UTF_8);
+                    out.writeByte('p');
+                    out.writeInt(4 + pw.length);
+                    out.write(pw);
+                    out.flush();
+                } else if (code != 0) {
+                    throw new IOException("unexpected authentication code " + code);
+                }
+            } else if (type == 'Z') {
+                return;
+            } else if (type != 'S' && type != 'K' && type != 'N') {
+                throw new IOException("unexpected message '" + (char) type + "' during startup");
+            }
+        }
+    }
+
+    private void pgQuery(DataOutputStream out, DataInputStream in, String sql) throws IOException {
+        pgQueryStrings(out, in, sql);
+    }
+
+    private List<String> pgQueryStrings(DataOutputStream out, DataInputStream in, String sql)
+            throws IOException {
+        byte[] b = (sql + "\0").getBytes(StandardCharsets.UTF_8);
+        out.writeByte('Q');
+        out.writeInt(4 + b.length);
+        out.write(b);
+        out.flush();
+        List<String> strings = new ArrayList<>();
+        while (true) {
+            int type = in.readUnsignedByte();
+            byte[] payload = readMessage(in, type);
+            switch (type) {
+            case 'D': { // DataRow
+                int pos = 2;
+                int cols = ((payload[0] & 0xff) << 8) | (payload[1] & 0xff);
+                for (int i = 0; i < cols; i++) {
+                    int len = readInt(payload, pos);
+                    pos += 4;
+                    if (len >= 0) {
+                        strings.add(new String(payload, pos, len, StandardCharsets.UTF_8));
+                        pos += len;
+                    }
+                }
+                break;
+            }
+            case 'E':
+                throw new IOException("query error: " + pgErrorText(payload));
+            case 'Z': // ReadyForQuery
+                return strings;
+            default:
+                // T, C, 1, n, S, K, N - not interesting here
+            }
+        }
+    }
+
+    private byte[] readMessage(DataInputStream in, int type) throws IOException {
+        int len = in.readInt();
+        byte[] payload = new byte[len - 4];
+        in.readFully(payload);
+        return payload;
+    }
+
+    private static int readInt(byte[] p, int pos) {
+        return ((p[pos] & 0xff) << 24) | ((p[pos + 1] & 0xff) << 16) | ((p[pos + 2] & 0xff) << 8)
+                | (p[pos + 3] & 0xff);
+    }
+
+    private static String pgErrorText(byte[] p) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < p.length;) {
+            char field = (char) (p[i++] & 0xff);
+            int end = i;
+            while (end < p.length && p[end] != 0) {
+                end++;
+            }
+            String value = new String(p, i, end - i, StandardCharsets.UTF_8);
+            i = end + 1;
+            if (field == 'M') {
+                sb.append(value);
+            }
+        }
+        return sb.toString();
     }
 
     private void testMalformedMessageLength() throws Exception {

@@ -1749,6 +1749,24 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
         }
     }
 
+    /**
+     * Execute a referential action without changing the enclosing statement's
+     * snapshot or savepoint.
+     *
+     * @param prepared the referential action
+     */
+    public void executeReferentialAction(Prepared prepared) {
+        HashSet<DbObject> dependencies = new HashSet<>();
+        prepared.collectDependencies(dependencies);
+        HashSet<MVMap<Object, VersionedValue<Object>>> maps = new HashSet<>();
+        for (DbObject dependency : dependencies) {
+            if (dependency instanceof MVTable) {
+                addTableToDependencies((MVTable) dependency, maps);
+            }
+        }
+        getTransaction().executeWithStatementSnapshot(maps, prepared::update);
+    }
+
     private static void addTableToDependencies(MVTable table, HashSet<MVMap<Object,VersionedValue<Object>>> maps,
             HashSet<MVTable> processed) {
         if (processed.add(table)) {

@@ -182,7 +182,7 @@ public class Select extends Query {
         String alias = filter.getTableAlias();
         for (TableFilter f : filters) {
             // Tables without aliases are not checked, they may have the same name in different schemas
-            if ((filter.hasAlias() || f.hasAlias()) && db.equalsIdentifiers(alias, f.getTableAlias())) {
+            if ((hasExposedAlias(filter) || hasExposedAlias(f)) && db.equalsIdentifiers(alias, f.getTableAlias())) {
                 throw DbException.get(ErrorCode.DUPLICATE_TABLE_ALIAS_1, alias);
             }
         }
@@ -190,6 +190,10 @@ public class Select extends Query {
         if (isTop) {
             topFilters.add(filter);
         }
+    }
+
+    private static boolean hasExposedAlias(TableFilter filter) {
+        return filter.hasAlias() || filter.getSynonym() != null;
     }
 
     public void setExpressions(ArrayList<Expression> expressions) {
@@ -233,6 +237,14 @@ public class Select extends Query {
 
     public ArrayList<Expression> getGroupBy() {
         return group;
+    }
+
+    @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (groupData != null) {
+            groupData.setSession(currentSession);
+        }
     }
 
     /**
@@ -941,7 +953,12 @@ public class Select extends Query {
                     exceptTableColumns = w.mapExceptColumns();
                 }
                 for (TableFilter filter : filters) {
-                    i = expandColumnList(filter, i, false, exceptTableColumns);
+                    // A derived column name of a member of a parenthesized
+                    // joined table with a correlation name cannot be
+                    // schema-qualified, because such references are not
+                    // re-parsed with a schema qualifier.
+                    i = expandColumnList(filter, i, false, exceptTableColumns,
+                            filter.hasDerivedColumnList() ? null : filter.getSchemaName());
                 }
             } else {
                 Database db = getDatabase();
@@ -950,10 +967,14 @@ public class Select extends Query {
                 for (TableFilter f : filters) {
                     if (db.equalsIdentifiers(tableAlias, f.getTableAlias())) {
                         if (schemaName == null || db.equalsIdentifiers(schemaName, f.getSchemaName())) {
-                            if (hasExceptColumns) {
-                                w.mapColumns(f, 1, Expression.MAP_INITIAL);
-                                exceptTableColumns = w.mapExceptColumns();
-                            }
+                            filter = f;
+                            break;
+                        }
+                    }
+                }
+                if (filter == null) {
+                    for (TableFilter f : filters) {
+                        if (f.isSynonymTarget(db, schemaName, tableAlias)) {
                             filter = f;
                             break;
                         }
@@ -962,14 +983,42 @@ public class Select extends Query {
                 if (filter == null) {
                     throw DbException.get(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, tableAlias);
                 }
-                i = expandColumnList(filter, i, true, exceptTableColumns);
+                TableFilter[] joinedTableFilters = filter.getJoinedTableFilters();
+                if (joinedTableFilters == null) {
+                    if (hasExceptColumns) {
+                        w.mapColumns(filter, 1, Expression.MAP_INITIAL);
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    i = expandColumnList(filter, i, true, exceptTableColumns);
+                } else {
+                    // A qualified wildcard of a parenthesized joined table
+                    // with a correlation name is expanded across all filters
+                    // of the joined table.
+                    if (hasExceptColumns) {
+                        for (TableFilter f : joinedTableFilters) {
+                            w.mapColumns(f, 1, Expression.MAP_INITIAL);
+                        }
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    for (TableFilter f : joinedTableFilters) {
+                        // A derived column name of a member cannot be
+                        // schema-qualified, because such references are not
+                        // re-parsed with a schema qualifier.
+                        i = expandColumnList(f, i, false, exceptTableColumns,
+                                f.hasDerivedColumnList() ? null : f.getSchemaName());
+                    }
+                }
             }
         }
     }
 
     private int expandColumnList(TableFilter filter, int index, boolean forAlias,
             HashMap<Column, ExpressionColumn> except) {
-        String schema = filter.getSchemaName();
+        return expandColumnList(filter, index, forAlias, except, filter.getSchemaName());
+    }
+
+    private int expandColumnList(TableFilter filter, int index, boolean forAlias,
+            HashMap<Column, ExpressionColumn> except, String schema) {
         String alias = filter.getTableAlias();
         if (forAlias) {
             for (Column c : filter.getTable().getColumns()) {

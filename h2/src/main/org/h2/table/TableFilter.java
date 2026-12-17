@@ -69,6 +69,11 @@ public class TableFilter implements ColumnResolver {
     private final Table table;
     private final Select select;
     private String alias;
+
+    /**
+     * The synonym the table was referenced through, or {@code null}.
+     */
+    private TableSynonym synonym;
     private Index index;
     private final IndexHints indexHints;
     private int[] masks;
@@ -141,6 +146,13 @@ public class TableFilter implements ColumnResolver {
      * columns.
      */
     private LinkedHashMap<Column, String> derivedColumnMap;
+
+    /**
+     * Filters of a parenthesized joined table with a correlation name. The
+     * correlation name is an alias of the whole joined result, so this array
+     * contains all filters of the joined table including this one.
+     */
+    private TableFilter[] joinedTableFilters;
 
     /**
      * Create a new table filter object.
@@ -599,7 +611,45 @@ public class TableFilter implements ColumnResolver {
         if (alias != null) {
             return alias;
         }
+        if (synonym != null) {
+            return synonym.getName();
+        }
         return table.getName();
+    }
+
+    /**
+     * Set the synonym the table was referenced through.
+     *
+     * @param synonym the synonym, or {@code null}
+     */
+    public void setSynonym(TableSynonym synonym) {
+        this.synonym = synonym;
+    }
+
+    /**
+     * Returns the synonym the table was referenced through, if it is not
+     * hidden by an alias.
+     *
+     * @return the synonym, or {@code null}
+     */
+    public TableSynonym getSynonym() {
+        return alias == null ? synonym : null;
+    }
+
+    /**
+     * Returns whether the specified qualifiers name the table of this filter
+     * when it was referenced through a synonym without an alias. Such column
+     * references are also accepted, but references with the synonym name
+     * take precedence.
+     *
+     * @param database the database
+     * @param schemaName the schema name, or {@code null}
+     * @param tableName the table name
+     * @return whether the qualifiers name the table behind the synonym
+     */
+    public boolean isSynonymTarget(Database database, String schemaName, String tableName) {
+        return alias == null && synonym != null && database.equalsIdentifiers(tableName, table.getName())
+                && (schemaName == null || database.equalsIdentifiers(schemaName, table.getSchema().getName()));
     }
 
     /**
@@ -802,21 +852,22 @@ public class TableFilter implements ColumnResolver {
         if (table instanceof TableView && ((TableView) table).isInvalid()) {
             throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, table.getName(), "not compiled");
         }
-        if (alias != null) {
+        if (alias == null && synonym != null) {
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, synonym.getName(), sqlFlags);
+        } else if (alias != null) {
             builder.append(' ');
             ParserUtil.quoteIdentifier(builder, alias, sqlFlags);
             if (derivedColumnMap != null) {
-                builder.append('(');
-                boolean f = false;
-                for (String name : derivedColumnMap.values()) {
-                    if (f) {
-                        builder.append(", ");
-                    }
-                    f = true;
-                    ParserUtil.quoteIdentifier(builder, name, sqlFlags);
-                }
-                builder.append(')');
+                appendDerivedColumnNames(builder, sqlFlags);
             }
+        } else if (derivedColumnMap != null) {
+            // A member of a parenthesized joined table with a correlation
+            // name and a derived column list; the names are re-parsed as a
+            // derived column list of an alias equal to the table name.
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, table.getName(), sqlFlags);
+            appendDerivedColumnNames(builder, sqlFlags);
         }
         if (indexHints != null) {
             builder.append(" USE INDEX (");
@@ -999,7 +1050,7 @@ public class TableFilter implements ColumnResolver {
     @Override
     public String getSchemaName() {
         if (alias == null && !(table instanceof VirtualTable)) {
-            return table.getSchema().getName();
+            return (synonym != null ? synonym.getSchema() : table.getSchema()).getName();
         }
         return null;
     }
@@ -1033,6 +1084,40 @@ public class TableFilter implements ColumnResolver {
     @Override
     public boolean hasDerivedColumnList() {
         return derivedColumnMap != null;
+    }
+
+    private StringBuilder appendDerivedColumnNames(StringBuilder builder, int sqlFlags) {
+        builder.append('(');
+        boolean f = false;
+        for (String name : derivedColumnMap.values()) {
+            if (f) {
+                builder.append(", ");
+            }
+            f = true;
+            ParserUtil.quoteIdentifier(builder, name, sqlFlags);
+        }
+        return builder.append(')');
+    }
+
+    /**
+     * Set the filters of a parenthesized joined table that has a correlation
+     * name. Must include this filter itself.
+     *
+     * @param joinedTableFilters all filters of the joined table
+     */
+    public void setJoinedTableFilters(TableFilter[] joinedTableFilters) {
+        this.joinedTableFilters = joinedTableFilters;
+    }
+
+    /**
+     * Returns the filters of a parenthesized joined table that has a
+     * correlation name, or {@code null} if this filter is not such a filter.
+     *
+     * @return all filters of the joined table including this one, or
+     *         {@code null}
+     */
+    public TableFilter[] getJoinedTableFilters() {
+        return joinedTableFilters;
     }
 
     /**

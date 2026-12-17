@@ -44,26 +44,73 @@ DROP SYNONYM SCHEMA2.T1;
 
 SET SCHEMA PUBLIC;
 > ok
-CREATE TABLE T (I INT);
+
+CREATE TABLE T(I INT);
 > ok
 
-INSERT INTO T VALUES (1);
-> update count: 1
+INSERT INTO T VALUES 1, 2;
+> update count: 2
 
 CREATE SYNONYM S FOR T;
 > ok
 
-SELECT S.I FROM S;
-> I
-> -
-> 1
+SELECT S.I, PUBLIC.S.I, T.I, PUBLIC.T.I FROM S WHERE S.I = 1;
+> I I I I
+> - - - -
+> 1 1 1 1
 > rows: 1
+
+SELECT S.*, T.* FROM S WHERE T.I = 1;
+> I I
+> - -
+> 1 1
+> rows: 1
+
+EXPLAIN SELECT S.I, PUBLIC.S.I, T.I, PUBLIC.T.I FROM S;
+>> SELECT "S"."I", "S"."I", "S"."I", "S"."I" FROM "PUBLIC"."T" "S" /* PUBLIC.T.tableScan */
+
+SELECT COUNT(*) FROM S, T WHERE S.I = T.I;
+>> 2
+
+SELECT COUNT(*) FROM S, T WHERE T.I = 1;
+>> 2
+
+SELECT COUNT(*) FROM S WHERE EXISTS(SELECT 1 FROM T X WHERE X.I = T.I);
+>> 2
+
+SELECT T.I FROM S X;
+> exception COLUMN_NOT_FOUND_1
+
+UPDATE S SET I = 3 WHERE S.I = 2;
+> update count: 1
+
+DELETE FROM S WHERE PUBLIC.S.I = 3;
+> update count: 1
+
+UPDATE S SET I = 4 WHERE T.I = 1;
+> update count: 1
+
+MERGE INTO S USING (VALUES 4) V(X) ON S.I = V.X WHEN MATCHED THEN UPDATE SET I = 5;
+> update count: 1
+
+CREATE VIEW V AS SELECT S.I, T.I J FROM S;
+> ok
 
 DROP SYNONYM S;
 > ok
 
+SELECT * FROM V;
+> I J
+> - -
+> 5 5
+> rows: 1
+
+DROP VIEW V;
+> ok
+
 DROP TABLE T;
 > ok
+
 DROP SCHEMA SCHEMA2 CASCADE;
 > ok
 

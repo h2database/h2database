@@ -197,7 +197,7 @@ public abstract class SelectGroups {
     /**
      * The database session.
      */
-    final SessionLocal session;
+    SessionLocal session;
 
     /**
      * The query's column list, including invisible expressions such as order by expressions.
@@ -251,6 +251,16 @@ public abstract class SelectGroups {
     SelectGroups(SessionLocal session, ArrayList<Expression> expressions) {
         this.session = session;
         this.expressions = expressions;
+    }
+
+    /**
+     * Updates the database session.
+     *
+     * @param session
+     *            the session
+     */
+    void setSession(SessionLocal session) {
+        this.session = session;
     }
 
     /**

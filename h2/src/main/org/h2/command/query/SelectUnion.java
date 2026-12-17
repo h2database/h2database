@@ -164,6 +164,7 @@ public class SelectUnion extends Query {
         case INTERSECT:
             left.setDistinctIfPossible();
             right.setDistinctIfPossible();
+            result.setDistinct();
             break;
         default:
             throw DbException.getInternalError("type=" + unionType);
@@ -288,6 +289,13 @@ public class SelectUnion extends Query {
         HashSet<Table> set = left.getTables();
         set.addAll(right.getTables());
         return set;
+    }
+
+    @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        left.setSession(currentSession);
+        right.setSession(currentSession);
     }
 
     @Override

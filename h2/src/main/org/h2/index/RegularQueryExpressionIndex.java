@@ -206,6 +206,7 @@ public final class RegularQueryExpressionIndex extends QueryExpressionIndex impl
                 setParameter(paramList, idx++, intersection.getValue(i));
             }
         }
+        query.setSession(session);
         return new QueryExpressionCursor(this, query.query(0), first, last);
     }
 

@@ -89,7 +89,25 @@ public final class PgServerThread implements Runnable {
 
     private static final long MICROS_PER_DAY = 86_400_000_000L;
 
-    private static final Pattern SHOULD_QUOTE = Pattern.compile(".*[\",\\\\{}].*");
+    /**
+     * An array element must be quoted when it is empty, contains a delimiter,
+     * a brace, a double quote, a backslash or white space, or matches the word
+     * NULL; this is what PostgreSQL's array output does.
+     */
+    private static boolean arrayElementNeedsQuotes(String s) {
+        int length = s.length();
+        if (length == 0 || s.equalsIgnoreCase("null")) {
+            return true;
+        }
+        for (int i = 0; i < length; i++) {
+            char c = s.charAt(i);
+            if (c == ',' || c == '"' || c == '\\' || c == '{' || c == '}'
+                    || Character.isWhitespace(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static String pgTimeZone(String value) {
         if (value.startsWith("GMT+")) {
@@ -730,15 +748,26 @@ public final class PgServerThread implements Runnable {
                     if (i > 0) {
                         baos.write(',');
                     }
-                    String s = values[i].getString();
-                    if (SHOULD_QUOTE.matcher(s).matches()) {
-                        List<String> ss = new ArrayList<>();
-                        for (String s0 : s.split("\\\\")) {
-                            ss.add(s0.replace("\"", "\\\""));
-                        }
-                        s = "\"" + String.join("\\\\", ss) + "\"";
+                    Value element = values[i];
+                    if (element instanceof ValueNull) {
+                        // a SQL NULL element is sent as the unquoted NULL keyword
+                        baos.write("NULL".getBytes(encoding));
+                        continue;
                     }
-                    baos.write(s.getBytes(encoding));
+                    String s = element.getString();
+                    if (arrayElementNeedsQuotes(s)) {
+                        baos.write('"');
+                        for (int j = 0, n = s.length(); j < n; j++) {
+                            char c = s.charAt(j);
+                            if (c == '"' || c == '\\') {
+                                baos.write('\\');
+                            }
+                            baos.write(c);
+                        }
+                        baos.write('"');
+                    } else {
+                        baos.write(s.getBytes(encoding));
+                    }
                 }
                 baos.write('}');
                 writeInt(baos.size());

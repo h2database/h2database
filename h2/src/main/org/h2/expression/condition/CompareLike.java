@@ -474,6 +474,7 @@ public final class CompareLike extends Condition {
             return;
         }
         patternLength = 0;
+        invalidPattern = false;
         if (p == null) {
             patternTypes = null;
             patternChars = null;

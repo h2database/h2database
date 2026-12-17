@@ -54,6 +54,7 @@ import org.h2.value.CaseInsensitiveMap;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
 import org.h2.value.ValueArray;
+import org.h2.value.ValueBoolean;
 import org.h2.value.ValueBigint;
 import org.h2.value.ValueDate;
 import org.h2.value.ValueDecfloat;
@@ -886,7 +887,7 @@ public final class PgServerThread implements Runnable {
             text = formatCodes[i] == 0;
         }
         int paramLen = readInt();
-        Value value;
+        Value value = null;
         if (paramLen == -1) {
             value = ValueNull.INSTANCE;
         } else if (text) {
@@ -895,6 +896,11 @@ public final class PgServerThread implements Runnable {
             readFully(data);
             String str = new String(data, getEncoding());
             switch (pgType) {
+            case PgServer.PG_TYPE_INT2_ARRAY:
+            case PgServer.PG_TYPE_INT4_ARRAY:
+            case PgServer.PG_TYPE_VARCHAR_ARRAY:
+                value = parseArrayText(str, pgType);
+                break;
             case PgServer.PG_TYPE_DATE: {
                 str = convertPgDate(str);
                 break;
@@ -911,7 +917,9 @@ public final class PgServerThread implements Runnable {
                 break;
             }
             }
-            value = ValueVarchar.get(str, session);
+            if (value == null) {
+                value = ValueVarchar.get(str, session);
+            }
         } else {
             // binary
             switch (pgType) {
@@ -944,6 +952,14 @@ public final class PgServerThread implements Runnable {
             case PgServer.PG_TYPE_NUMERIC:
                 value = readNumericBinary(paramLen);
                 break;
+            case PgServer.PG_TYPE_INT2_ARRAY:
+            case PgServer.PG_TYPE_INT4_ARRAY:
+            case PgServer.PG_TYPE_VARCHAR_ARRAY: {
+                byte[] d = Utils.newBytes(paramLen);
+                readFully(d);
+                value = readArrayBinary(new DataInputStream(new ByteArrayInputStream(d)), paramLen);
+                break;
+            }
             default:
                 server.trace("Binary format for type: "+pgType+" is unsupported");
                 byte[] d = Utils.newBytes(paramLen);
@@ -957,6 +973,204 @@ public final class PgServerThread implements Runnable {
     private static void checkParamLength(int expected, int got) {
         if (expected != got) {
             throw DbException.getInvalidValueException("paramLen", got);
+        }
+    }
+
+    /**
+     * Parses a parameter in the PostgreSQL array text format, for example
+     * {red,"gr,een",NULL}. An unquoted NULL (any case) is a SQL NULL element,
+     * quoted elements may contain any characters with backslash escapes, and
+     * nested braces give nested arrays.
+     */
+    private Value parseArrayText(String s, int pgType) {
+        int[] pos = { 0 };
+        Value v = parseArrayTextElement(s, pos, pgType);
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        if (pos[0] != s.length()) {
+            throw DbException.getInvalidValueException("array parameter", s);
+        }
+        return v;
+    }
+
+    private Value parseArrayTextElement(String s, int[] pos, int pgType) {
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        if (pos[0] >= s.length()) {
+            throw DbException.getInvalidValueException("array parameter", s);
+        }
+        if (s.charAt(pos[0]) == '{') {
+            pos[0]++;
+            ArrayList<Value> list = new ArrayList<>();
+            while (true) {
+                while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+                    pos[0]++;
+                }
+                if (pos[0] < s.length() && s.charAt(pos[0]) == '}') {
+                    pos[0]++;
+                    break;
+                }
+                if (!list.isEmpty()) {
+                    if (pos[0] >= s.length() || s.charAt(pos[0]) != ',') {
+                        throw DbException.getInvalidValueException("array parameter", s);
+                    }
+                    pos[0]++;
+                }
+                list.add(parseArrayTextElement(s, pos, pgType));
+            }
+            return ValueArray.get(list.toArray(new Value[0]), session);
+        }
+        if (s.charAt(pos[0]) == '"') {
+            pos[0]++;
+            StringBuilder sb = new StringBuilder();
+            while (true) {
+                if (pos[0] >= s.length()) {
+                    throw DbException.getInvalidValueException("array parameter", s);
+                }
+                char c = s.charAt(pos[0]);
+                if (c == '"') {
+                    pos[0]++;
+                    break;
+                }
+                if (c == '\\') {
+                    if (++pos[0] >= s.length()) {
+                        throw DbException.getInvalidValueException("array parameter", s);
+                    }
+                    c = s.charAt(pos[0]);
+                }
+                sb.append(c);
+                pos[0]++;
+            }
+            return getArrayTextValue(sb.toString(), pgType);
+        }
+        int end = pos[0];
+        while (end < s.length() && s.charAt(end) != ',' && s.charAt(end) != '}') {
+            end++;
+        }
+        String element = s.substring(pos[0], end).trim();
+        pos[0] = end;
+        if (element.equalsIgnoreCase("null")) {
+            return ValueNull.INSTANCE;
+        }
+        return getArrayTextValue(element, pgType);
+    }
+
+    private static Value getArrayTextValue(String element, int pgType) {
+        try {
+            switch (pgType) {
+            case PgServer.PG_TYPE_INT2_ARRAY:
+                return ValueSmallint.get(Short.parseShort(element));
+            case PgServer.PG_TYPE_INT4_ARRAY:
+                return ValueInteger.get(Integer.parseInt(element));
+            default: // PgServer.PG_TYPE_VARCHAR_ARRAY
+                return ValueVarchar.get(element);
+            }
+        } catch (NumberFormatException e) {
+            throw DbException.getInvalidValueException("array element", element);
+        }
+    }
+
+    /**
+     * Reads a parameter in the PostgreSQL binary array format: the number of
+     * dimensions, flags, the element type OID, the size and lower bound of
+     * every dimension, then the elements in row-major order.
+     */
+    private Value readArrayBinary(DataInputStream in, int paramLen) throws IOException {
+        int dimensions = in.readInt();
+        in.readInt(); // flags: whether the array has null elements
+        int elementOid = in.readInt();
+        if (dimensions < 0 || dimensions > 6) {
+            throw DbException.getInvalidValueException("array dimensions", dimensions);
+        }
+        int[] items = new int[dimensions];
+        long total = 1;
+        for (int i = 0; i < dimensions; i++) {
+            items[i] = in.readInt();
+            in.readInt(); // lower bound
+            if (items[i] < 0) {
+                throw DbException.getInvalidValueException("array size", items[i]);
+            }
+            total *= items[i];
+        }
+        int header = 12 + 8 * dimensions;
+        // every element needs at least the 4-byte length field
+        if (total > paramLen - header >> 2) {
+            throw DbException.getInvalidValueException("array size", total);
+        }
+        Value[] flat = new Value[(int) total];
+        for (int i = 0; i < total; i++) {
+            flat[i] = readArrayBinaryElement(in, elementOid);
+        }
+        if (dimensions == 0) {
+            return ValueArray.get(new Value[0], session);
+        }
+        // build nested arrays from the row-major flat list
+        for (int dim = dimensions - 2; dim >= 0; dim--) {
+            int count = 1;
+            for (int i = 0; i <= dim; i++) {
+                count *= items[i];
+            }
+            int groupSize = flat.length / count;
+            Value[] nested = new Value[count];
+            for (int i = 0; i < count; i++) {
+                Value[] group = new Value[groupSize];
+                System.arraycopy(flat, i * groupSize, group, 0, groupSize);
+                nested[i] = ValueArray.get(group, session);
+            }
+            flat = nested;
+        }
+        return ValueArray.get(flat, session);
+    }
+
+    private static Value readArrayBinaryElement(DataInputStream in, int elementOid)
+            throws IOException {
+        int len = in.readInt();
+        if (len == -1) {
+            return ValueNull.INSTANCE;
+        }
+        if (len < 0) {
+            throw DbException.getInvalidValueException("array element length", len);
+        }
+        switch (elementOid) {
+        case PgServer.PG_TYPE_BOOL: {
+            checkParamLength(1, len);
+            return ValueBoolean.get(in.readByte() != 0);
+        }
+        case PgServer.PG_TYPE_INT2: {
+            checkParamLength(2, len);
+            return ValueSmallint.get(in.readShort());
+        }
+        case PgServer.PG_TYPE_INT4: {
+            checkParamLength(4, len);
+            return ValueInteger.get(in.readInt());
+        }
+        case PgServer.PG_TYPE_INT8: {
+            checkParamLength(8, len);
+            return ValueBigint.get(in.readLong());
+        }
+        case PgServer.PG_TYPE_FLOAT4: {
+            checkParamLength(4, len);
+            return ValueReal.get(in.readFloat());
+        }
+        case PgServer.PG_TYPE_FLOAT8: {
+            checkParamLength(8, len);
+            return ValueDouble.get(in.readDouble());
+        }
+        case PgServer.PG_TYPE_BYTEA: {
+            byte[] d = new byte[len];
+            in.readFully(d);
+            return ValueVarbinary.getNoCopy(d);
+        }
+        case PgServer.PG_TYPE_VARCHAR:
+        case PgServer.PG_TYPE_TEXT: {
+            byte[] d = new byte[len];
+            in.readFully(d);
+            return ValueVarchar.get(new String(d, StandardCharsets.UTF_8));
+        }
+        default:
+            throw DbException.getInvalidValueException("array element type OID", elementOid);
         }
     }
 

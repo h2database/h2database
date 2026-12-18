@@ -1288,7 +1288,7 @@ public class TestPgServer extends TestDb {
             assertEquals(-1, socket.getInputStream().read());
         }
     }
-    
+
     private void testDateBC() throws SQLException {
         if (!getPgJdbcDriver()) {
             return;
@@ -1297,7 +1297,7 @@ public class TestPgServer extends TestDb {
                 "-ifNotExists", "-pgPort", "5535", "-pgDaemon", "-key", "pgserver", "mem:pgserver");
         try (Connection conn = DriverManager.getConnection(
                 "jdbc:postgresql://localhost:5535/pgserver", "sa", "sa");
-             Statement stat = conn.createStatement()) {
+            Statement stat = conn.createStatement()) {
             stat.execute("create table test(id int primary key, d date)");
             LocalDate[] dates = { LocalDate.of(-43, 3, 15), LocalDate.of(0, 12, 31), LocalDate.of(1, 1, 1) };
             String[] expected = { "-0043-03-15", "0000-12-31", "0001-01-01" };

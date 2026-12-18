@@ -11,6 +11,7 @@ import org.h2.engine.Database;
 import org.h2.engine.SessionLocal;
 import org.h2.message.DbException;
 import org.h2.schema.FunctionAlias;
+import org.h2.schema.FunctionAlias.ProcedureParameter;
 import org.h2.schema.Schema;
 import org.h2.util.StringUtils;
 
@@ -26,6 +27,8 @@ public class CreateFunctionAlias extends SchemaCommand {
     private boolean ifNotExists;
     private boolean force;
     private String source;
+    private ProcedureParameter[] procedureParameters;
+    private int dynamicResultSets;
 
     public CreateFunctionAlias(SessionLocal session, Schema schema) {
         super(session, schema);
@@ -43,7 +46,10 @@ public class CreateFunctionAlias extends SchemaCommand {
         } else {
             int id = getObjectId();
             FunctionAlias functionAlias;
-            if (javaClassMethod != null) {
+            if (procedureParameters != null) {
+                functionAlias = FunctionAlias.newProcedureInstance(schema, id, aliasName, javaClassMethod,
+                        procedureParameters, dynamicResultSets, force);
+            } else if (javaClassMethod != null) {
                 functionAlias = FunctionAlias.newInstance(schema, id, aliasName, javaClassMethod, force);
             } else {
                 functionAlias = FunctionAlias.newInstanceFromSource(schema, id, aliasName, source, force);
@@ -81,6 +87,17 @@ public class CreateFunctionAlias extends SchemaCommand {
 
     public void setSource(String source) {
         this.source = source;
+    }
+
+    /**
+     * Make this command create a stored procedure.
+     *
+     * @param parameters the procedure parameters
+     * @param dynamicResultSets the maximum number of dynamic result sets
+     */
+    public void setProcedure(ProcedureParameter[] parameters, int dynamicResultSets) {
+        this.procedureParameters = parameters;
+        this.dynamicResultSets = dynamicResultSets;
     }
 
     @Override

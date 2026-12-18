@@ -21,6 +21,7 @@ public class DropFunctionAlias extends SchemaOwnerCommand {
 
     private String aliasName;
     private boolean ifExists;
+    private boolean procedure;
 
     public DropFunctionAlias(SessionLocal session, Schema schema) {
         super(session, schema);
@@ -30,7 +31,7 @@ public class DropFunctionAlias extends SchemaOwnerCommand {
     long update(Schema schema) {
         Database db = getDatabase();
         FunctionAlias functionAlias = schema.findFunction(aliasName);
-        if (functionAlias == null) {
+        if (functionAlias == null || functionAlias.isProcedure() != procedure) {
             if (!ifExists) {
                 throw DbException.get(ErrorCode.FUNCTION_ALIAS_NOT_FOUND_1, aliasName);
             }
@@ -46,6 +47,16 @@ public class DropFunctionAlias extends SchemaOwnerCommand {
 
     public void setIfExists(boolean ifExists) {
         this.ifExists = ifExists;
+    }
+
+    /**
+     * Set whether a stored procedure (DROP PROCEDURE) or a function (DROP
+     * ALIAS) is dropped.
+     *
+     * @param procedure whether a stored procedure is dropped
+     */
+    public void setProcedure(boolean procedure) {
+        this.procedure = procedure;
     }
 
     @Override

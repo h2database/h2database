@@ -228,7 +228,7 @@ public class TestRecursiveQueries extends TestDb {
         stat.execute("with recursive t(n) as (select 1 union all select n + 1 from t where n < 3) select * from t");
         // a limit is enforced
         stat.execute("set max_recursion 2");
-        assertThrows(org.h2.jdbc.JdbcSQLStatementCancelledException.class, stat).execute(
+        assertThrows(org.h2.jdbc.JdbcSQLTimeoutException.class, stat).execute(
                 "with recursive t(n) as (select 1 union all select n + 1 from t where n < 10) select * from t");
         // queries within the limit still work
         stat.execute("with recursive t(n) as (select 1 union all select n + 1 from t where n < 2) select * from t");

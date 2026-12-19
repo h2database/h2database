@@ -160,6 +160,8 @@ public class Restore extends Tool {
             }
             in = FileUtils.newInputStream(zipFileName);
             String targetDir = FileUtils.toRealPath(directory);
+            // FilePath normalizes separators to '/'.
+            String targetDirPrefix = targetDir.endsWith("/") ? targetDir : targetDir + '/';
             try (ZipInputStream zipIn = new ZipInputStream(in)) {
                 while (true) {
                     ZipEntry entry = zipIn.getNextEntry();
@@ -183,7 +185,7 @@ public class Restore extends Tool {
                         String targetFileName = directory + File.separatorChar + fileName;
                         String targetPath = FileUtils.toRealPath(targetFileName);
                         if (!targetPath.equals(targetDir)
-                                && !targetPath.startsWith(targetDir + File.separatorChar)) {
+                                && !targetPath.startsWith(targetDirPrefix)) {
                             throw new IOException("Zip entry outside of target directory: " + entry.getName());
                         }
                         // write to a temporary file, so that a failure does

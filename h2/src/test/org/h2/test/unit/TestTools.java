@@ -119,6 +119,7 @@ public class TestTools extends TestDb {
         testServer();
         testScriptRunscript();
         testBackupRestore();
+        testRestoreNestedEntry();
         testRestoreZipSlip();
         testRestoreOpenDatabase();
         testRestoreOpenDatabaseWithPrefix("nioMapped:");
@@ -1053,20 +1054,41 @@ public class TestTools extends TestDb {
                 "-quiet");
     }
 
+    private void testRestoreNestedEntry() throws Exception {
+        String dir = getBaseDir();
+        String target = dir + "/restoreNested";
+        String zipFileName = dir + "/restoreNested.zip";
+        try {
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zipFileName))) {
+                out.putNextEntry(new ZipEntry("nested/file.txt"));
+                out.write("test".getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+            Restore.execute(zipFileName, target + "/", null);
+            assertEquals("test", IOUtils.readStringAndClose(
+                    IOUtils.getReader(FileUtils.newInputStream(target + "/nested/file.txt")), -1));
+        } finally {
+            FileUtils.delete(zipFileName);
+            FileUtils.deleteRecursive(target, false);
+        }
+    }
+
     private void testRestoreZipSlip() throws Exception {
         String dir = getBaseDir();
         FileUtils.createDirectories(dir + "/restoreTarget");
         String zipFileName = dir + "/zipSlip.zip";
-        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zipFileName))) {
-            out.putNextEntry(new ZipEntry("../zipSlip.txt"));
-            out.write("owned".getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
+        for (String file : new String[] {"zipSlip.txt", "restoreTargetSibling/zipSlip.txt"}) {
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zipFileName))) {
+                out.putNextEntry(new ZipEntry("../" + file));
+                out.write("owned".getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+            String escaped = dir + "/" + file;
+            FileUtils.delete(escaped);
+            assertThrows(DbException.class,
+                    () -> Restore.execute(zipFileName, dir + "/restoreTarget", null));
+            assertFalse(FileUtils.exists(escaped));
         }
-        String escaped = dir + "/zipSlip.txt";
-        FileUtils.delete(escaped);
-        assertThrows(DbException.class,
-                () -> Restore.execute(zipFileName, dir + "/restoreTarget", null));
-        assertFalse(FileUtils.exists(escaped));
         FileUtils.delete(zipFileName);
         FileUtils.deleteRecursive(dir + "/restoreTarget", false);
     }

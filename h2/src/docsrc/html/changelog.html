@@ -21,18 +21,27 @@ Change Log
 
 <h2>Next Version (unreleased)</h2>
 <ul>
+    <li>Issue #4351: MySQL/MariaDB modes accept two-argument DATEDIFF(expr1, expr2) (days of expr1 - expr2)</li>
+    <li>Issue #4104: DEFAULT or ON UPDATE expression with reference to some table or view can corrupt metadata</li>
+    <li>nothing here yet</li>
+</ul>
+
+<h2>Version 2.6.260 (2026-12-18)</h2>
+<ul>
+    <li>PR #4643: TRANSLATE does not remove characters without a corresponding replacement character</li>
+    <li>PR #4642: LIKE with a pattern from a column returns NULL for all rows after a row whose pattern ends with the escape character</li>
+    <li>PR #4632: INTERSECT returns duplicate rows when the right query has FETCH, OFFSET or DISTINCT ON</li>
+    <li>PR #4624: JOIN ... USING or NATURAL JOIN on a common column of a previous RIGHT JOIN compares the column of the wrong table</li>
     <li>Issue #4471: Self-referencing foreign keys are not updated when multiple primary keys change</li>
     <li>Issue #3721: TO_DATE and TO_CHAR with MON use longer abbreviated month names such as SEPT in some English locales</li>
     <li>Issue #4618: Synonyms: SELECT rejects the table name as column qualifier, UPDATE and DELETE reject the synonym name</li>
     <li>Issue #4129: OR comparisons between boolean and numeric values fail in compatibility modes</li>
-    <li>RIGHT JOIN ... USING or NATURAL RIGHT JOIN returns wrong values of a common column when the left table
-    already has common columns of a previous join</li>
-    <li>Issue #4351: MySQL/MariaDB modes accept two-argument DATEDIFF(expr1, expr2) (days of expr1 - expr2)</li>
+    <li>PR #4590: RIGHT JOIN ... USING or NATURAL RIGHT JOIN returns wrong values of a common column when the left table already has common columns of a previous join</li>
     <li>Issue #4570: MVStore.close() reuses the space of a chunk freed by the last commit before syncing</li>
     <li>Issue #4566: getObject(column, Interval.class) and Java functions with Interval parameters drop the sign of negative intervals</li>
     <li>Issue #4562: Read updated representations of equivalent secondary index values from the visible row</li>
     <li>Issue #4561: Preserve comparison-equivalent row values when sorted results are stored on disk</li>
-    <li>Read large pending pages from a consistent buffer source.</li>
+    <li>PR #4579: Read large pending pages from a consistent buffer source.</li>
     <li>Issue #4456: Index type different than query could lead to missing row</li>
     <li>Issue #4580: Re-executed query with IN condition on an index column returns deleted rows (stale IndexCursor)</li>
     <li>PR #4573: Avoid possible &quot;chunk not found&quot; during automatic table analysis</li>
@@ -40,7 +49,7 @@ Change Log
     <li>Issue #4553: A power failure shortly after an update can leave an MVStore file that cannot be opened</li>
     <li>Issue #4559: NEXT VALUE FOR returns the same value for every row of a query with a window function</li>
     <li>Issue #4535: Lock wait never times out and uses a full CPU core when the lock owner has rolled back to a savepoint
-    earlier in its transaction (for example, after a failed statement or INSERT ... ON DUPLICATE KEY UPDATE)</li>
+                        earlier in its transaction (for example, after a failed statement or INSERT ... ON DUPLICATE KEY UPDATE)</li>
     <li>Issue #1755: TestQueryCache is not reliable on Travis</li>
     <li>Issue #4558: Preserve version until corresponding chunk is serialized</li>
     <li>Issue #4551: COVAR_POP, COVAR_SAMP, CORR and REGR_* return wrong results for values with a large common offset</li>

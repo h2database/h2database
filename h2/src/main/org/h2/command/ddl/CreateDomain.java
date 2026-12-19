@@ -6,10 +6,13 @@
 package org.h2.command.ddl;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandInterface;
+import org.h2.engine.DbObject;
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.message.DbException;
 import org.h2.schema.Domain;
 import org.h2.schema.Schema;
@@ -95,6 +98,8 @@ public class CreateDomain extends SchemaOwnerCommand {
                 }
             }
         }
+        checkNoTableReference(defaultExpression);
+        checkNoTableReference(onUpdateExpression);
         int id = getObjectId();
         Domain domain = new Domain(schema, id, typeName);
         domain.setDataType(dataType != null ? dataType : parentDomain.getDataType());
@@ -109,6 +114,29 @@ public class CreateDomain extends SchemaOwnerCommand {
             }
         }
         return 0;
+    }
+
+    /**
+     * Check that a default or ON UPDATE expression of a domain does not
+     * reference a table or view. Domains are created before all tables when
+     * the database is opened, so such a domain could not be created again.
+     *
+     * @param expression the expression, or {@code null}
+     */
+    static void checkNoTableReference(Expression expression) {
+        if (expression == null) {
+            return;
+        }
+        HashSet<DbObject> dependencies = new HashSet<>();
+        expression.isEverything(ExpressionVisitor.getDependenciesVisitor(dependencies));
+        for (DbObject obj : dependencies) {
+            if (obj.getType() == DbObject.TABLE_OR_VIEW) {
+                throw DbException.get(ErrorCode.FEATURE_NOT_SUPPORTED_1,
+                        "Domain depends on a table or view: " + obj
+                                + ", this is currently not supported, as it would prevent the database from "
+                                + "being re-opened");
+            }
+        }
     }
 
     @Override

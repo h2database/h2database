@@ -27,8 +27,17 @@ SELECT TRANSLATE(txt1, 'p', 'r') FROM testTranslate WHERE txt1 = 'caps';
 SELECT TRANSLATE(txt1, 'r', 'p') FROM testTranslate WHERE txt1 = 'caps';
 >> cars
 
+SELECT TRANSLATE('abcd', 'X', 'ab');
+>> X cd
+
 SET MODE Regular;
 > ok
+
+SELECT TRANSLATE('abcd', 'abd', 'X');
+>> Xc
+
+SELECT TRANSLATE('abcd', 'bd', '');
+>> ac
 
 SELECT TRANSLATE(NULL, NULL, NULL);
 >> null

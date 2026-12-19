@@ -148,6 +148,13 @@ public class TableFilter implements ColumnResolver {
     private LinkedHashMap<Column, String> derivedColumnMap;
 
     /**
+     * Filters of a parenthesized joined table with a correlation name. The
+     * correlation name is an alias of the whole joined result, so this array
+     * contains all filters of the joined table including this one.
+     */
+    private TableFilter[] joinedTableFilters;
+
+    /**
      * Create a new table filter object.
      *
      * @param session the session
@@ -852,17 +859,15 @@ public class TableFilter implements ColumnResolver {
             builder.append(' ');
             ParserUtil.quoteIdentifier(builder, alias, sqlFlags);
             if (derivedColumnMap != null) {
-                builder.append('(');
-                boolean f = false;
-                for (String name : derivedColumnMap.values()) {
-                    if (f) {
-                        builder.append(", ");
-                    }
-                    f = true;
-                    ParserUtil.quoteIdentifier(builder, name, sqlFlags);
-                }
-                builder.append(')');
+                appendDerivedColumnNames(builder, sqlFlags);
             }
+        } else if (derivedColumnMap != null) {
+            // A member of a parenthesized joined table with a correlation
+            // name and a derived column list; the names are re-parsed as a
+            // derived column list of an alias equal to the table name.
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, table.getName(), sqlFlags);
+            appendDerivedColumnNames(builder, sqlFlags);
         }
         if (indexHints != null) {
             builder.append(" USE INDEX (");
@@ -1079,6 +1084,40 @@ public class TableFilter implements ColumnResolver {
     @Override
     public boolean hasDerivedColumnList() {
         return derivedColumnMap != null;
+    }
+
+    private StringBuilder appendDerivedColumnNames(StringBuilder builder, int sqlFlags) {
+        builder.append('(');
+        boolean f = false;
+        for (String name : derivedColumnMap.values()) {
+            if (f) {
+                builder.append(", ");
+            }
+            f = true;
+            ParserUtil.quoteIdentifier(builder, name, sqlFlags);
+        }
+        return builder.append(')');
+    }
+
+    /**
+     * Set the filters of a parenthesized joined table that has a correlation
+     * name. Must include this filter itself.
+     *
+     * @param joinedTableFilters all filters of the joined table
+     */
+    public void setJoinedTableFilters(TableFilter[] joinedTableFilters) {
+        this.joinedTableFilters = joinedTableFilters;
+    }
+
+    /**
+     * Returns the filters of a parenthesized joined table that has a
+     * correlation name, or {@code null} if this filter is not such a filter.
+     *
+     * @return all filters of the joined table including this one, or
+     *         {@code null}
+     */
+    public TableFilter[] getJoinedTableFilters() {
+        return joinedTableFilters;
     }
 
     /**

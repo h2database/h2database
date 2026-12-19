@@ -24,7 +24,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.h2.api.ErrorCode;
@@ -34,6 +36,7 @@ import org.h2.engine.ConnectionInfo;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
 import org.h2.engine.Engine;
+import org.h2.engine.IsolationLevel;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.SysProperties;
 import org.h2.expression.ParameterInterface;
@@ -54,11 +57,13 @@ import org.h2.value.CaseInsensitiveMap;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
 import org.h2.value.ValueArray;
+import org.h2.value.ValueBoolean;
 import org.h2.value.ValueBigint;
 import org.h2.value.ValueDate;
 import org.h2.value.ValueDecfloat;
 import org.h2.value.ValueDouble;
 import org.h2.value.ValueInteger;
+import org.h2.value.ValueJson;
 import org.h2.value.ValueNull;
 import org.h2.value.ValueNumeric;
 import org.h2.value.ValueReal;
@@ -67,6 +72,7 @@ import org.h2.value.ValueTime;
 import org.h2.value.ValueTimeTimeZone;
 import org.h2.value.ValueTimestamp;
 import org.h2.value.ValueTimestampTimeZone;
+import org.h2.value.ValueUuid;
 import org.h2.value.ValueVarbinary;
 import org.h2.value.ValueVarchar;
 
@@ -75,9 +81,33 @@ import org.h2.value.ValueVarchar;
  */
 public final class PgServerThread implements Runnable {
 
-    private static final boolean INTEGER_DATE_TYPES = false;
+    private static final boolean INTEGER_DATE_TYPES = true;
 
-    private static final Pattern SHOULD_QUOTE = Pattern.compile(".*[\",\\\\{}].*");
+    private static final Pattern BEGIN_WITH_ISOLATION = Pattern.compile(
+            "begin\\s+transaction\\s+isolation\\s+level\\s+"
+            + "(read\\s+uncommitted|read\\s+committed|repeatable\\s+read|snapshot|serializable)\\s*;?\\s*");
+
+    private static final long MICROS_PER_DAY = 86_400_000_000L;
+
+    /**
+     * An array element must be quoted when it is empty, contains a delimiter,
+     * a brace, a double quote, a backslash or white space, or matches the word
+     * NULL; this is what PostgreSQL's array output does.
+     */
+    private static boolean arrayElementNeedsQuotes(String s) {
+        int length = s.length();
+        if (length == 0 || s.equalsIgnoreCase("null")) {
+            return true;
+        }
+        for (int i = 0; i < length; i++) {
+            char c = s.charAt(i);
+            if (c == ',' || c == '"' || c == '\\' || c == '{' || c == '}'
+                    || Character.isWhitespace(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static String pgTimeZone(String value) {
         if (value.startsWith("GMT+")) {
@@ -141,6 +171,7 @@ public final class PgServerThread implements Runnable {
     private DataOutputStream dataOut;
     private Thread thread;
     private boolean initDone;
+    private boolean skipUntilSync;
     private String userName;
     private String databaseName;
     private int processId;
@@ -232,6 +263,10 @@ public final class PgServerThread implements Runnable {
             throw new EOFException();
         }
         dataIn = new DataInputStream(new ByteArrayInputStream(data, 0, len));
+        // after an error, ignore the rest of an extended query until Sync
+        if (skipUntilSync && x != 'S' && x != 'Q' && x != 'X') {
+            return;
+        }
         switch (x) {
         case 0:
             server.trace("Init");
@@ -574,6 +609,14 @@ public final class PgServerThread implements Runnable {
             s = "CALL 63";
         } else if (lower.startsWith("set client_encoding to")) {
             s = "set DATESTYLE ISO";
+        } else {
+            // used by Npgsql, not supported by the H2 parser; anything else is left for the parser to reject
+            Matcher begin = BEGIN_WITH_ISOLATION.matcher(lower);
+            if (begin.matches()) {
+                String level = begin.group(1).replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
+                session.setIsolationLevel(IsolationLevel.fromSql(level));
+                s = "BEGIN";
+            }
         }
         // s = StringUtils.replaceAll(s, "i.indkey[ia.attnum-1]", "0");
         if (server.getTrace()) {
@@ -634,12 +677,29 @@ public final class PgServerThread implements Runnable {
         return DateTimeUtils.absoluteDayFromDateValue(dateValue) - 10_957;
     }
 
+    private static long fromPostgresDays(long days) {
+        return DateTimeUtils.dateValueFromAbsoluteDay(days + 10_957);
+    }
+
+    private ValueTimestampTimeZone toSessionTimeZone(ValueTimestampTimeZone v) {
+        long dateValue = v.getDateValue();
+        long timeNanos = v.getTimeNanos();
+        int offset = v.getTimeZoneOffsetSeconds();
+        int sessionOffset = session.currentTimeZone()
+                .getTimeZoneOffsetUTC(DateTimeUtils.getEpochSeconds(dateValue, timeNanos, offset));
+        return DateTimeUtils.timestampTimeZoneAtOffset(dateValue, timeNanos, offset, sessionOffset);
+    }
+
     private void writeDataColumn(Value v, int pgType, boolean text) throws IOException {
         if (v == ValueNull.INSTANCE) {
             writeInt(-1);
             return;
         }
         if (text) {
+            // like PostgreSQL, use the session time zone; some clients, such as psqlODBC, ignore the offset
+            if (pgType == PgServer.PG_TYPE_TIMESTAMPTZ) {
+                v = toSessionTimeZone((ValueTimestampTimeZone) v);
+            }
             // plain text
             switch (pgType) {
             case PgServer.PG_TYPE_BOOL:
@@ -688,15 +748,26 @@ public final class PgServerThread implements Runnable {
                     if (i > 0) {
                         baos.write(',');
                     }
-                    String s = values[i].getString();
-                    if (SHOULD_QUOTE.matcher(s).matches()) {
-                        List<String> ss = new ArrayList<>();
-                        for (String s0 : s.split("\\\\")) {
-                            ss.add(s0.replace("\"", "\\\""));
-                        }
-                        s = "\"" + String.join("\\\\", ss) + "\"";
+                    Value element = values[i];
+                    if (element instanceof ValueNull) {
+                        // a SQL NULL element is sent as the unquoted NULL keyword
+                        baos.write("NULL".getBytes(encoding));
+                        continue;
                     }
-                    baos.write(s.getBytes(encoding));
+                    String s = element.getString();
+                    if (arrayElementNeedsQuotes(s)) {
+                        baos.write('"');
+                        for (int j = 0, n = s.length(); j < n; j++) {
+                            char c = s.charAt(j);
+                            if (c == '"' || c == '\\') {
+                                baos.write('\\');
+                            }
+                            baos.write(c);
+                        }
+                        baos.write('"');
+                    } else {
+                        baos.write(s.getBytes(encoding));
+                    }
                 }
                 baos.write('}');
                 writeInt(baos.size());
@@ -768,11 +839,24 @@ public final class PgServerThread implements Runnable {
                 ValueTimestampTimeZone t = (ValueTimestampTimeZone) v;
                 long m = toPostgreDays(t.getDateValue()) * 86_400;
                 long nanos = t.getTimeNanos() - t.getTimeZoneOffsetSeconds() * 1_000_000_000L;
-                if (nanos < 0L) {
-                    m--;
-                    nanos += DateTimeUtils.NANOS_PER_DAY;
-                }
                 writeTimestampBinary(m, nanos);
+                break;
+            }
+            // the binary format of these types is the same as their text format
+            case PgServer.PG_TYPE_VARCHAR:
+            case PgServer.PG_TYPE_TEXT:
+            case PgServer.PG_TYPE_BPCHAR:
+            case PgServer.PG_TYPE_JSON:
+            case PgServer.PG_TYPE_UNKNOWN: {
+                byte[] data = v.getString().getBytes(getEncoding());
+                writeInt(data.length);
+                write(data);
+                break;
+            }
+            case PgServer.PG_TYPE_UUID: {
+                byte[] data = ((ValueUuid) v.convertTo(Value.UUID)).getBytes();
+                writeInt(data.length);
+                write(data);
                 break;
             }
             default: throw new IllegalStateException("output binary format is undefined");
@@ -886,7 +970,7 @@ public final class PgServerThread implements Runnable {
             text = formatCodes[i] == 0;
         }
         int paramLen = readInt();
-        Value value;
+        Value value = null;
         if (paramLen == -1) {
             value = ValueNull.INSTANCE;
         } else if (text) {
@@ -895,23 +979,35 @@ public final class PgServerThread implements Runnable {
             readFully(data);
             String str = new String(data, getEncoding());
             switch (pgType) {
-            case PgServer.PG_TYPE_DATE: {
-                str = convertPgDate(str);
-                break;
-            }
-            case PgServer.PG_TYPE_TIME: {
-                // Strip timezone offset
-                int idx = str.indexOf('+');
-                if (idx <= 0) {
-                    idx = str.indexOf('-');
+                case PgServer.PG_TYPE_INT2_ARRAY:
+                case PgServer.PG_TYPE_INT4_ARRAY:
+                case PgServer.PG_TYPE_VARCHAR_ARRAY:
+                    value = parseArrayText(str, pgType);
+                    break;
+                case PgServer.PG_TYPE_DATE: {
+                    str = convertPgDate(str);
+                    break;
                 }
-                if (idx > 0) {
-                    str = str.substring(0, idx);
+                case PgServer.PG_TYPE_TIME: {
+                    // Strip timezone offset
+                    int idx = str.indexOf('+');
+                    if (idx <= 0) {
+                        idx = str.indexOf('-');
+                    }
+                    if (idx > 0) {
+                        str = str.substring(0, idx);
+                    }
+                    break;
                 }
-                break;
+                case PgServer.PG_TYPE_JSON:
+                case PgServer.PG_TYPE_JSONB:
+                    // a character string converted to JSON becomes a JSON string, so parse it here
+                    value = ValueJson.fromJson(str);
+                    break;
             }
+            if (value == null) {
+                value = ValueVarchar.get(str, session);
             }
-            value = ValueVarchar.get(str, session);
         } else {
             // binary
             switch (pgType) {
@@ -944,6 +1040,65 @@ public final class PgServerThread implements Runnable {
             case PgServer.PG_TYPE_NUMERIC:
                 value = readNumericBinary(paramLen);
                 break;
+            case PgServer.PG_TYPE_INT2_ARRAY:
+            case PgServer.PG_TYPE_INT4_ARRAY:
+            case PgServer.PG_TYPE_VARCHAR_ARRAY: {
+                byte[] d = Utils.newBytes(paramLen);
+                readFully(d);
+                value = readArrayBinary(new DataInputStream(new ByteArrayInputStream(d)), paramLen);
+                break;
+            }
+            case PgServer.PG_TYPE_BOOL:
+                checkParamLength(1, paramLen);
+                value = ValueBoolean.get(readByte() != 0);
+                break;
+            case PgServer.PG_TYPE_UUID: {
+                checkParamLength(16, paramLen);
+                long high = dataIn.readLong();
+                value = ValueUuid.get(high, dataIn.readLong());
+                break;
+            }
+            case PgServer.PG_TYPE_JSON: {
+                byte[] json = Utils.newBytes(paramLen);
+                readFully(json);
+                value = ValueJson.fromJson(new String(json, getEncoding()));
+                break;
+            }
+            // binary jsonb is a version byte followed by the document as text
+            case PgServer.PG_TYPE_JSONB: {
+                byte[] data = Utils.newBytes(paramLen);
+                readFully(data);
+                if (paramLen < 1 || data[0] != 1) {
+                    throw new IOException("Unsupported jsonb format");
+                }
+                value = ValueJson.fromJson(new String(data, 1, paramLen - 1, getEncoding()));
+                break;
+            }
+            case PgServer.PG_TYPE_DATE:
+                checkParamLength(4, paramLen);
+                value = ValueDate.fromDateValue(fromPostgresDays(readInt()));
+                break;
+            case PgServer.PG_TYPE_TIME:
+                checkParamLength(8, paramLen);
+                value = ValueTime.fromNanos(dataIn.readLong() * 1_000L);
+                break;
+            case PgServer.PG_TYPE_TIMESTAMP: {
+                checkParamLength(8, paramLen);
+                long micros = dataIn.readLong();
+                value = ValueTimestamp.fromDateValueAndNanos(
+                        fromPostgresDays(Math.floorDiv(micros, MICROS_PER_DAY)),
+                        Math.floorMod(micros, MICROS_PER_DAY) * 1_000L);
+                break;
+            }
+            case PgServer.PG_TYPE_TIMESTAMPTZ: {
+                // the value is a UTC instant
+                checkParamLength(8, paramLen);
+                long micros = dataIn.readLong();
+                value = ValueTimestampTimeZone.fromDateValueAndNanos(
+                        fromPostgresDays(Math.floorDiv(micros, MICROS_PER_DAY)),
+                        Math.floorMod(micros, MICROS_PER_DAY) * 1_000L, 0);
+                break;
+            }
             default:
                 server.trace("Binary format for type: "+pgType+" is unsupported");
                 byte[] d = Utils.newBytes(paramLen);
@@ -957,6 +1112,204 @@ public final class PgServerThread implements Runnable {
     private static void checkParamLength(int expected, int got) {
         if (expected != got) {
             throw DbException.getInvalidValueException("paramLen", got);
+        }
+    }
+
+    /**
+     * Parses a parameter in the PostgreSQL array text format, for example
+     * {red,"gr,een",NULL}. An unquoted NULL (any case) is a SQL NULL element,
+     * quoted elements may contain any characters with backslash escapes, and
+     * nested braces give nested arrays.
+     */
+    private Value parseArrayText(String s, int pgType) {
+        int[] pos = { 0 };
+        Value v = parseArrayTextElement(s, pos, pgType);
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        if (pos[0] != s.length()) {
+            throw DbException.getInvalidValueException("array parameter", s);
+        }
+        return v;
+    }
+
+    private Value parseArrayTextElement(String s, int[] pos, int pgType) {
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        if (pos[0] >= s.length()) {
+            throw DbException.getInvalidValueException("array parameter", s);
+        }
+        if (s.charAt(pos[0]) == '{') {
+            pos[0]++;
+            ArrayList<Value> list = new ArrayList<>();
+            while (true) {
+                while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+                    pos[0]++;
+                }
+                if (pos[0] < s.length() && s.charAt(pos[0]) == '}') {
+                    pos[0]++;
+                    break;
+                }
+                if (!list.isEmpty()) {
+                    if (pos[0] >= s.length() || s.charAt(pos[0]) != ',') {
+                        throw DbException.getInvalidValueException("array parameter", s);
+                    }
+                    pos[0]++;
+                }
+                list.add(parseArrayTextElement(s, pos, pgType));
+            }
+            return ValueArray.get(list.toArray(new Value[0]), session);
+        }
+        if (s.charAt(pos[0]) == '"') {
+            pos[0]++;
+            StringBuilder sb = new StringBuilder();
+            while (true) {
+                if (pos[0] >= s.length()) {
+                    throw DbException.getInvalidValueException("array parameter", s);
+                }
+                char c = s.charAt(pos[0]);
+                if (c == '"') {
+                    pos[0]++;
+                    break;
+                }
+                if (c == '\\') {
+                    if (++pos[0] >= s.length()) {
+                        throw DbException.getInvalidValueException("array parameter", s);
+                    }
+                    c = s.charAt(pos[0]);
+                }
+                sb.append(c);
+                pos[0]++;
+            }
+            return getArrayTextValue(sb.toString(), pgType);
+        }
+        int end = pos[0];
+        while (end < s.length() && s.charAt(end) != ',' && s.charAt(end) != '}') {
+            end++;
+        }
+        String element = s.substring(pos[0], end).trim();
+        pos[0] = end;
+        if (element.equalsIgnoreCase("null")) {
+            return ValueNull.INSTANCE;
+        }
+        return getArrayTextValue(element, pgType);
+    }
+
+    private static Value getArrayTextValue(String element, int pgType) {
+        try {
+            switch (pgType) {
+            case PgServer.PG_TYPE_INT2_ARRAY:
+                return ValueSmallint.get(Short.parseShort(element));
+            case PgServer.PG_TYPE_INT4_ARRAY:
+                return ValueInteger.get(Integer.parseInt(element));
+            default: // PgServer.PG_TYPE_VARCHAR_ARRAY
+                return ValueVarchar.get(element);
+            }
+        } catch (NumberFormatException e) {
+            throw DbException.getInvalidValueException("array element", element);
+        }
+    }
+
+    /**
+     * Reads a parameter in the PostgreSQL binary array format: the number of
+     * dimensions, flags, the element type OID, the size and lower bound of
+     * every dimension, then the elements in row-major order.
+     */
+    private Value readArrayBinary(DataInputStream in, int paramLen) throws IOException {
+        int dimensions = in.readInt();
+        in.readInt(); // flags: whether the array has null elements
+        int elementOid = in.readInt();
+        if (dimensions < 0 || dimensions > 6) {
+            throw DbException.getInvalidValueException("array dimensions", dimensions);
+        }
+        int[] items = new int[dimensions];
+        long total = 1;
+        for (int i = 0; i < dimensions; i++) {
+            items[i] = in.readInt();
+            in.readInt(); // lower bound
+            if (items[i] < 0) {
+                throw DbException.getInvalidValueException("array size", items[i]);
+            }
+            total *= items[i];
+        }
+        int header = 12 + 8 * dimensions;
+        // every element needs at least the 4-byte length field
+        if (total > paramLen - header >> 2) {
+            throw DbException.getInvalidValueException("array size", total);
+        }
+        Value[] flat = new Value[(int) total];
+        for (int i = 0; i < total; i++) {
+            flat[i] = readArrayBinaryElement(in, elementOid);
+        }
+        if (dimensions == 0) {
+            return ValueArray.get(new Value[0], session);
+        }
+        // build nested arrays from the row-major flat list
+        for (int dim = dimensions - 2; dim >= 0; dim--) {
+            int count = 1;
+            for (int i = 0; i <= dim; i++) {
+                count *= items[i];
+            }
+            int groupSize = flat.length / count;
+            Value[] nested = new Value[count];
+            for (int i = 0; i < count; i++) {
+                Value[] group = new Value[groupSize];
+                System.arraycopy(flat, i * groupSize, group, 0, groupSize);
+                nested[i] = ValueArray.get(group, session);
+            }
+            flat = nested;
+        }
+        return ValueArray.get(flat, session);
+    }
+
+    private static Value readArrayBinaryElement(DataInputStream in, int elementOid)
+            throws IOException {
+        int len = in.readInt();
+        if (len == -1) {
+            return ValueNull.INSTANCE;
+        }
+        if (len < 0) {
+            throw DbException.getInvalidValueException("array element length", len);
+        }
+        switch (elementOid) {
+        case PgServer.PG_TYPE_BOOL: {
+            checkParamLength(1, len);
+            return ValueBoolean.get(in.readByte() != 0);
+        }
+        case PgServer.PG_TYPE_INT2: {
+            checkParamLength(2, len);
+            return ValueSmallint.get(in.readShort());
+        }
+        case PgServer.PG_TYPE_INT4: {
+            checkParamLength(4, len);
+            return ValueInteger.get(in.readInt());
+        }
+        case PgServer.PG_TYPE_INT8: {
+            checkParamLength(8, len);
+            return ValueBigint.get(in.readLong());
+        }
+        case PgServer.PG_TYPE_FLOAT4: {
+            checkParamLength(4, len);
+            return ValueReal.get(in.readFloat());
+        }
+        case PgServer.PG_TYPE_FLOAT8: {
+            checkParamLength(8, len);
+            return ValueDouble.get(in.readDouble());
+        }
+        case PgServer.PG_TYPE_BYTEA: {
+            byte[] d = new byte[len];
+            in.readFully(d);
+            return ValueVarbinary.getNoCopy(d);
+        }
+        case PgServer.PG_TYPE_VARCHAR:
+        case PgServer.PG_TYPE_TEXT: {
+            byte[] d = new byte[len];
+            in.readFully(d);
+            return ValueVarchar.get(new String(d, StandardCharsets.UTF_8));
+        }
+        default:
+            throw DbException.getInvalidValueException("array element type OID", elementOid);
         }
     }
 
@@ -1019,6 +1372,7 @@ public final class PgServerThread implements Runnable {
         writeString(e.toString());
         write(0);
         sendMessage();
+        skipUntilSync = true;
     }
 
     private void sendCancelQueryResponse() throws IOException {
@@ -1142,6 +1496,8 @@ public final class PgServerThread implements Runnable {
         switch (pgType) {
         case PgServer.PG_TYPE_BOOL:
             return 1;
+        case PgServer.PG_TYPE_UUID:
+            return 16;
         case PgServer.PG_TYPE_VARCHAR:
             return Math.max(255, precision + 10);
         default:
@@ -1159,7 +1515,9 @@ public final class PgServerThread implements Runnable {
         writeString("08P01");
         write('M');
         writeString(message);
+        write(0);
         sendMessage();
+        skipUntilSync = true;
     }
 
     private void sendParseComplete() throws IOException {
@@ -1245,6 +1603,7 @@ public final class PgServerThread implements Runnable {
     }
 
     private void sendReadyForQuery() throws IOException {
+        skipUntilSync = false;
         startMessage('Z');
         write((byte) (session.getAutoCommit() ? /* idle */ 'I' : /* in a transaction block */ 'T'));
         sendMessage();

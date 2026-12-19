@@ -1821,8 +1821,42 @@ public final class Parser extends ParserBase {
         if (alias != null) {
             tableFilter.setAlias(alias);
             ArrayList<String> derivedColumnNames = readDerivedColumnNames();
+            // A correlation name (and an optional derived column list) of a
+            // parenthesized joined table is an alias of the whole joined
+            // result.
+            boolean isJoinedTable = tableFilter.getJoin() != null || tableFilter.getNestedJoin() != null;
+            ArrayList<TableFilter> joinedTableFilters = null;
+            if (isJoinedTable) {
+                joinedTableFilters = Utils.newSmallArrayList();
+                tableFilter.visit(joinedTableFilters::add);
+                tableFilter.setJoinedTableFilters(joinedTableFilters.toArray(new TableFilter[0]));
+            }
             if (derivedColumnNames != null) {
-                tableFilter.setDerivedColumns(derivedColumnNames);
+                int count;
+                if (joinedTableFilters != null) {
+                    count = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        count += f.getTable().getColumns().length;
+                    }
+                } else {
+                    count = tableFilter.getTable().getColumns().length;
+                }
+                if (count != derivedColumnNames.size()) {
+                    throw DbException.get(ErrorCode.COLUMN_COUNT_DOES_NOT_MATCH);
+                }
+                if (isJoinedTable) {
+                    int offset = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        int n = f.getTable().getColumns().length;
+                        if (n > 0) {
+                            f.setDerivedColumns(
+                                    new ArrayList<>(derivedColumnNames.subList(offset, offset + n)));
+                            offset += n;
+                        }
+                    }
+                } else {
+                    tableFilter.setDerivedColumns(derivedColumnNames);
+                }
             }
         }
         return tableFilter;
@@ -2456,15 +2490,31 @@ public final class Parser extends ParserBase {
 
     private Expression addJoinColumn(Expression on, TableFilter filter1, TableFilter filter2, Column column1,
             Column column2, boolean rightJoin) {
+        TableFilter valueFilter = filter1;
+        Column valueColumn = column1;
+        LinkedHashMap<Column, Column> commonJoinColumns = filter1.getCommonJoinColumns();
+        if (commonJoinColumns != null) {
+            Column replacement = commonJoinColumns.get(column1);
+            if (replacement != null && replacement != column1) {
+                /*
+                 * A common column of a previous converted RIGHT JOIN. Its
+                 * value comes from the replacement (right-side) filter.
+                 */
+                valueFilter = filter1.getCommonJoinColumnsFilter(column1);
+                valueColumn = replacement;
+            }
+        }
         if (rightJoin) {
             filter1.addCommonJoinColumns(column1, column2, filter2);
             filter2.addCommonJoinColumnToExclude(column2);
         } else {
-            filter1.addCommonJoinColumns(column1, column1, filter1);
+            if (valueColumn == column1) {
+                filter1.addCommonJoinColumns(column1, column1, filter1);
+            }
             filter2.addCommonJoinColumnToExclude(column2);
         }
-        Expression tableExpr = new ExpressionColumn(database, filter1.getSchemaName(), filter1.getTableAlias(),
-                filter1.getColumnName(column1));
+        Expression tableExpr = new ExpressionColumn(database, valueFilter.getSchemaName(),
+                valueFilter.getTableAlias(), valueFilter.getColumnName(valueColumn));
         Expression joinExpr = new ExpressionColumn(database, filter2.getSchemaName(), filter2.getTableAlias(),
                 filter2.getColumnName(column2));
         Expression equal = new Comparison(Comparison.EQUAL, tableExpr, joinExpr, false);
@@ -8916,6 +8966,11 @@ public final class Parser extends ParserBase {
                 String indexName = readIdentifierWithSchema();
                 command.setIndex(getSchema().findIndex(session, indexName));
             }
+            if (database.getMode().indexDefinitionInCreateTable && readIfCompat("COMMENT")) {
+                // MySQL compatibility: index option COMMENT 'string'
+                readIf(IS);
+                comment = readString();
+            }
             break;
         case UNIQUE: {
             read();
@@ -8945,6 +9000,11 @@ public final class Parser extends ParserBase {
             }
             if (compatibility) {
                 readIfCompat(USING, "BTREE");
+                if (readIfCompat("COMMENT")) {
+                    // MySQL compatibility: index option COMMENT 'string'
+                    readIf(IS);
+                    comment = readString();
+                }
             }
             break;
         }

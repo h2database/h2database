@@ -11,6 +11,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collection;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.h2.api.ErrorCode;
 import org.h2.engine.Session;
@@ -53,8 +55,94 @@ public class TestAlter extends TestDb {
         testAlterTableAddColumnAfter();
         testAlterTableAddMultipleColumnsBefore();
         testAlterTableAddMultipleColumnsAfter();
+        testAlterTableKeepsExclusiveLockWhileCopying();
         conn.close();
         deleteDb(getTestName());
+    }
+
+    private static CountDownLatch alterCopyStartedLatch;
+    private static volatile int concurrentWriterUpdateCount;
+    private static volatile String concurrentWriterError;
+
+    /**
+     * Blocking default expression used by
+     * testAlterTableKeepsExclusiveLockWhileCopying. The call, made while the
+     * ALTER statement copies the table, lets the concurrent writer start and
+     * then keeps the copy running while the writer blocks on the lock.
+     */
+    public static int blockingDefault() {
+        alterCopyStartedLatch.countDown();
+        try {
+            Thread.sleep(2_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return 0;
+    }
+
+    /**
+     * A copy-based ALTER TABLE takes an exclusive lock on the table. That lock
+     * must be held while the nested statements of the ALTER run, otherwise
+     * changes that another connection commits to the old table during the copy
+     * are acknowledged and then discarded when the old table is dropped. A
+     * writer that waits for the lock must also not be granted it on the old
+     * table after it has been dropped.
+     */
+    private void testAlterTableKeepsExclusiveLockWhileCopying() throws Exception {
+        alterCopyStartedLatch = new CountDownLatch(1);
+        concurrentWriterUpdateCount = -1;
+        concurrentWriterError = null;
+        Connection ddl = getConnection(getTestName());
+        try {
+            Statement dstat = ddl.createStatement();
+            dstat.execute("CREATE TABLE test(id BIGINT PRIMARY KEY, k INT NOT NULL)");
+            dstat.execute("INSERT INTO test VALUES (1, 1), (2, 2)");
+            dstat.execute("CREATE ALIAS BLOCKING_DEFAULT FOR \"" + getClass().getName() + ".blockingDefault\"");
+            Connection writer = getConnection(getTestName());
+            try {
+                Statement wstat = writer.createStatement();
+                wstat.execute("SET LOCK_TIMEOUT 10000");
+                Thread writerThread = new Thread(() -> {
+                    try {
+                        if (!alterCopyStartedLatch.await(10, TimeUnit.SECONDS)) {
+                            concurrentWriterError = "the copy did not start";
+                            return;
+                        }
+                        concurrentWriterUpdateCount =
+                                wstat.executeUpdate("INSERT INTO test VALUES (100, 5)");
+                    } catch (SQLException e) {
+                        concurrentWriterError = e.getMessage();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                writerThread.start();
+                dstat.execute("ALTER TABLE test ADD COLUMN c INT DEFAULT BLOCKING_DEFAULT()");
+                writerThread.join(30000);
+                ResultSet rs = dstat.executeQuery("SELECT COUNT(*) FROM test WHERE id = 100");
+                rs.next();
+                int writtenRows = rs.getInt(1);
+                if (concurrentWriterUpdateCount == 1) {
+                    // The statement of the other connection returned an update
+                    // count of 1, so the inserted row must be in the table
+                    // afterwards.
+                    assertEquals("the acknowledged INSERT of a concurrent writer was discarded",
+                            1, writtenRows);
+                } else {
+                    // The statement failed, e.g. with a lock timeout or with a
+                    // table-not-found error after the old table was dropped,
+                    // which is an acceptable outcome.
+                    assertNotNull(concurrentWriterError);
+                }
+                dstat.executeQuery("SELECT id, k, c FROM test ORDER BY id").close();
+            } finally {
+                writer.close();
+            }
+            dstat.execute("DROP TABLE test");
+            dstat.execute("DROP ALIAS BLOCKING_DEFAULT");
+        } finally {
+            ddl.close();
+        }
     }
 
     private void testAlterTableDropColumnWithReferences() throws SQLException {

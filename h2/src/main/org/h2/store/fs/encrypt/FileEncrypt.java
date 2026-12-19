@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.h2.mvstore.DataUtils;
 import org.h2.security.AES;
+import org.h2.security.BlockCipher;
 import org.h2.security.SHA256;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.util.MathUtils;
@@ -168,7 +169,7 @@ public class FileEncrypt extends FileBaseDefault {
             int offset = (int) (position - p);
             int l = (len + offset + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE;
             ByteBuffer temp = ByteBuffer.allocate(l);
-            readInternal(temp, p, l, xts);
+            readInternal(temp, p, l, offset, len, xts);
             temp.flip().limit(offset + len).position(offset);
             dst.put(temp);
             return len;
@@ -178,13 +179,28 @@ public class FileEncrypt extends FileBaseDefault {
     }
 
     private void readInternal(ByteBuffer dst, long position, int len, XTS xts) throws IOException {
+        readInternal(dst, position, len, 0, len, xts);
+    }
+
+    private void readInternal(ByteBuffer dst, long position, int len, int requestedOffset, int requestedLength,
+            XTS xts) throws IOException {
         int x = dst.position();
         readFully(base, position + HEADER_LENGTH, dst);
         long block = position / BLOCK_SIZE;
-        while (len > 0) {
-            xts.decrypt(block++, BLOCK_SIZE, dst.array(), dst.arrayOffset() + x);
-            x += BLOCK_SIZE;
-            len -= BLOCK_SIZE;
+        for (int sectorOffset = 0; sectorOffset < len; sectorOffset += BLOCK_SIZE, block++) {
+            int from = Math.max(requestedOffset, sectorOffset);
+            int to = Math.min(requestedOffset + requestedLength, sectorOffset + BLOCK_SIZE);
+            if (from >= to) {
+                continue;
+            }
+            if (from == sectorOffset && to == sectorOffset + BLOCK_SIZE) {
+                xts.decrypt(block, BLOCK_SIZE, dst.array(), dst.arrayOffset() + x + sectorOffset);
+            } else {
+                int startBlock = (from - sectorOffset) / BlockCipher.ALIGN;
+                int endBlock = (to - sectorOffset + BlockCipher.ALIGN - 1) / BlockCipher.ALIGN;
+                xts.decryptBlocks(block, startBlock, endBlock - startBlock, dst.array(),
+                        dst.arrayOffset() + x + sectorOffset);
+            }
         }
     }
 

@@ -100,6 +100,7 @@ public class TestPgServer extends TestDb {
         testSkipUntilSync();
         testTimestampWithTimeZone();
         testBeginWithIsolationLevel();
+        testDatabaseNameWithSettings();
         testDateBC();
     }
 
@@ -1283,6 +1284,47 @@ public class TestPgServer extends TestDb {
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             out.writeInt(length);
             out.write(payload);
+            out.flush();
+            socket.shutdownOutput();
+            assertEquals(-1, socket.getInputStream().read());
+        }
+    }
+    
+    private void testDatabaseNameWithSettings() throws Exception {
+        Server server = createPgServer("-ifNotExists", "-pgPort", "5535", "-pgDaemon");
+        try {
+            int port = server.getPort();
+            // a PostgreSQL database name is not a JDBC URL
+            sendStartupAndExpectClose(port,
+                    "mem:pgserver;DB_CLOSE_DELAY=-1;INIT=CREATE TABLE INJECTED(ID INT)");
+            sendStartupAndExpectClose(port, "mem:pgserver;RECOVER_TEST=1");
+        } finally {
+            server.stop();
+        }
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:pgserver", "sa", "sa");
+                Statement stat = conn.createStatement();
+                ResultSet rs = stat.executeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE TABLE_NAME = 'injected'")) {
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1));
+        }
+    }
+
+    private void sendStartupAndExpectClose(int port, String database) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        DataOutputStream data = new DataOutputStream(body);
+        data.writeInt(196608); // protocol version 3.0
+        for (String s : new String[] { "user", "sa", "database", database }) {
+            data.write(s.getBytes(StandardCharsets.UTF_8));
+            data.write(0);
+        }
+        data.write(0);
+        data.flush();
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.writeInt(body.size() + 4);
+            out.write(body.toByteArray());
             out.flush();
             socket.shutdownOutput();
             assertEquals(-1, socket.getInputStream().read());

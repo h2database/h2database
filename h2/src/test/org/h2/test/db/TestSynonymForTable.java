@@ -44,6 +44,7 @@ public class TestSynonymForTable extends TestDb {
         testCreateOrReplaceExistingTable();
         testSynonymInDifferentSchema();
         testReopenDatabase();
+        testRenameTableReopenDatabase();
         testDropSynonym();
         testDropTable();
         testDropSchema();
@@ -222,6 +223,26 @@ public class TestSynonymForTable extends TestDb {
             Connection conn2 = getConnection("synonym");
             assertSynonymContains(conn2, 9);
             conn2.close();
+        }
+    }
+
+    /**
+     * Make sure, that a synonym survives a rename of its table when reopening the database
+     */
+    private void testRenameTableReopenDatabase() throws SQLException {
+        if (!config.memory) {
+            deleteDb("synonym");
+            Connection conn = getConnection("synonym");
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE oldname(id INT PRIMARY KEY)");
+            stat.execute("CREATE SYNONYM testsynonym FOR oldname");
+            stat.execute("INSERT INTO oldname VALUES(11)");
+            stat.execute("ALTER TABLE oldname RENAME TO backingtable");
+            conn.close();
+            Connection conn2 = getConnection("synonym");
+            assertSynonymContains(conn2, 11);
+            conn2.close();
+            deleteDb("synonym");
         }
     }
 

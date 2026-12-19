@@ -77,7 +77,7 @@ public class TableSynonym extends SchemaObject {
 
     @Override
     public String getDropSQL() {
-        return getSQL(new StringBuilder("DROP SYNONYM "), DEFAULT_SQL_FLAGS).toString();
+        return getSQL(new StringBuilder("DROP SYNONYM IF EXISTS "), DEFAULT_SQL_FLAGS).toString();
     }
 
     @Override
@@ -97,6 +97,23 @@ public class TableSynonym extends SchemaObject {
      */
     public Schema getSynonymForSchema() {
         return data.synonymForSchema;
+    }
+
+    /**
+     * Update the name of the table this synonym is for after that table was
+     * renamed.
+     *
+     * @param newName the new name of the table
+     */
+    public void synonymForRenamed(String newName) {
+        CreateSynonymData newData = new CreateSynonymData();
+        newData.schema = data.schema;
+        newData.synonymName = data.synonymName;
+        newData.synonymFor = newName;
+        newData.synonymForSchema = data.synonymForSchema;
+        newData.id = data.id;
+        newData.session = data.session;
+        data = newData;
     }
 
     /**

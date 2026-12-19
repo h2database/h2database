@@ -41,16 +41,23 @@ public class CreateSchema extends DefineCommand {
         if (owner == null) {
             throw DbException.get(ErrorCode.USER_OR_ROLE_NOT_FOUND_1, authorization);
         }
-        if (db.findSchema(schemaName) != null) {
-            if (ifNotExists) {
-                return 0;
+        // Check for existence and insert the schema under the same monitor
+        // that addDatabaseObject() uses, so that a concurrent CREATE SCHEMA
+        // cannot win between the check and the insert. Otherwise a schema
+        // created in between would cause the internal error "object already
+        // exists" instead of the no-op that IF NOT EXISTS promises.
+        synchronized (db) {
+            if (db.findSchema(schemaName) != null) {
+                if (ifNotExists) {
+                    return 0;
+                }
+                throw DbException.get(ErrorCode.SCHEMA_ALREADY_EXISTS_1, schemaName);
             }
-            throw DbException.get(ErrorCode.SCHEMA_ALREADY_EXISTS_1, schemaName);
+            int id = getObjectId();
+            Schema schema = new Schema(db, id, schemaName, owner, false);
+            schema.setTableEngineParams(tableEngineParams);
+            db.addDatabaseObject(session, schema);
         }
-        int id = getObjectId();
-        Schema schema = new Schema(db, id, schemaName, owner, false);
-        schema.setTableEngineParams(tableEngineParams);
-        db.addDatabaseObject(session, schema);
         return 0;
     }
 

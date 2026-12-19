@@ -47,6 +47,7 @@ import org.h2.test.db.TestCompatibilityOracle;
 import org.h2.test.db.TestCompatibilitySQLServer;
 import org.h2.test.db.TestCompoundIndexParamSearch;
 import org.h2.test.db.TestCompoundIndexSearch;
+import org.h2.test.db.TestCreateSchema;
 import org.h2.test.db.TestCsv;
 import org.h2.test.db.TestDateStorage;
 import org.h2.test.db.TestDeadlock;
@@ -804,6 +805,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestCompatibility());
             addTest(new TestCompatibilityOracle());
             addTest(new TestCompatibilitySQLServer());
+            addTest(new TestCreateSchema());
             addTest(new TestCsv());
             addTest(new TestDeadlock());
             if (vmlens) {

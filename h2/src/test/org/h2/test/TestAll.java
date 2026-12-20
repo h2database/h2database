@@ -68,6 +68,7 @@ import org.h2.test.db.TestLob;
 import org.h2.test.db.TestMaterializedView;
 import org.h2.test.db.TestMemoryUsage;
 import org.h2.test.db.TestMergeUsing;
+import org.h2.test.db.TestMetaLockInversion;
 import org.h2.test.db.TestMultiConn;
 import org.h2.test.db.TestMultiDimension;
 import org.h2.test.db.TestMultiThread;
@@ -828,6 +829,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestLob());
             addTest(new TestMaterializedView());
             addTest(new TestMergeUsing());
+            addTest(new TestMetaLockInversion());
             addTest(new TestMultiConn());
             addTest(new TestMultiDimension());
             addTest(new TestMultiThreadedKernel());

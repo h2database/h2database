@@ -1,0 +1,122 @@
+/*
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * and the EPL 1.0 (https://h2database.com/html/license.html).
+ * Initial Developer: H2 Group
+ */
+package org.h2.test.db;
+
+import java.sql.Connection;
+import java.sql.Statement;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.h2.test.TestBase;
+import org.h2.test.TestDb;
+
+/**
+ * Tests that a session does not hold the monitor of the database object while
+ * it waits for the metadata lock.
+ *
+ * While a statement that holds the metadata lock is paused inside its
+ * metadata-locked window (the check of ALTER TABLE ... ADD CONSTRAINT is
+ * validated against existing rows there, so the check expression can block),
+ * another session issuing CREATE SCHEMA or CREATE ROLE must simply wait for
+ * the metadata lock. If the waiter holds the database monitor during that
+ * wait, the lock orders invert: the metadata lock holder needs the same
+ * monitor in addSchemaObject() before it can release, and the waiter can only
+ * finish by failing with the lock timeout 50200 "Timeout trying to lock
+ * table SYS".
+ */
+public class TestMetaLockInversion extends TestDb {
+
+    private static final AtomicReference<CountDownLatch> ENTERED = new AtomicReference<>();
+
+    private static final AtomicReference<CountDownLatch> RELEASE = new AtomicReference<>();
+
+    /**
+     * Run just this test.
+     *
+     * @param a ignored
+     */
+    public static void main(String... a) throws Exception {
+        TestBase.createCaller().init().testFromMain();
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return true;
+    }
+
+    @Override
+    public void test() throws Exception {
+        testWaitWithoutMonitor("CREATE SCHEMA S_INV AUTHORIZATION SA");
+        testWaitWithoutMonitor("CREATE ROLE R_INV");
+        deleteDb("metaLockInversion");
+    }
+
+    /**
+     * This method is called as a user-defined function from the check
+     * constraint of the paused statement. It signals that the metadata lock
+     * is held, then blocks until the test lets the statement finish.
+     *
+     * @param value the value to pass through
+     * @return the passed in value
+     * @throws InterruptedException if interrupted
+     */
+    public static int gate(int value) throws InterruptedException {
+        ENTERED.get().countDown();
+        RELEASE.get().await(120, TimeUnit.SECONDS);
+        return value;
+    }
+
+    private void testWaitWithoutMonitor(String waiterStatement) throws Exception {
+        deleteDb("metaLockInversion");
+        ENTERED.set(new CountDownLatch(1));
+        RELEASE.set(new CountDownLatch(1));
+        AtomicReference<String> holderResult = new AtomicReference<>();
+        AtomicReference<String> waiterResult = new AtomicReference<>();
+        try (Connection keeper = getConnection("metaLockInversion")) {
+            try (Statement stat = keeper.createStatement()) {
+                stat.execute("CREATE TABLE T(V INT)");
+                stat.execute("INSERT INTO T(V) VALUES 1");
+                stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
+            }
+            Thread holder = new Thread(() -> runStatement(
+                    "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));
+            Thread waiter = new Thread(() -> runStatement(waiterStatement, waiterResult));
+            holder.start();
+            assertTrue("the paused statement did not reach the metadata-locked window",
+                    ENTERED.get().await(120, TimeUnit.SECONDS));
+            waiter.start();
+            // The metadata lock is held, so the waiter cannot complete before
+            // it is released; this only confirms that it has entered its wait.
+            waiter.join(5_000);
+            assertTrue("the waiter statement completed while the metadata lock was still held; "
+                    + "holder=" + holderResult.get() + " waiter=" + waiterResult.get(),
+                    waiter.isAlive());
+            RELEASE.get().countDown();
+            holder.join(130_000);
+            waiter.join(130_000);
+            assertEquals("holder", "OK", holderResult.get());
+            assertEquals("waiter", "OK", waiterResult.get());
+        } finally {
+            ENTERED.set(new CountDownLatch(1));
+            RELEASE.set(new CountDownLatch(1));
+        }
+    }
+
+    private void runStatement(String statement,
+            AtomicReference<String> result) {
+        try (Connection conn = getConnection("metaLockInversion");
+                Statement stat = conn.createStatement()) {
+            // the waiter must have time to enter and stay in its wait until
+            // the test releases the paused statement
+            stat.execute("SET LOCK_TIMEOUT 60000");
+            stat.execute(statement);
+            result.set("OK");
+        } catch (Throwable t) {
+            result.set(t.toString());
+        }
+    }
+}

@@ -134,7 +134,7 @@ public abstract class RandomAccessStore extends FileStore<SFChunk>
     }
 
     @Override
-    public boolean setReuseSpace(boolean reuseSpace) {
+    public synchronized boolean setReuseSpace(boolean reuseSpace) {
         boolean current = this.reuseSpace;
         this.reuseSpace = reuseSpace;
         return current;

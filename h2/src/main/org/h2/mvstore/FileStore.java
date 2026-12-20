@@ -1988,6 +1988,14 @@ public abstract class FileStore<C extends Chunk<C>>
         return set;
     }
 
+    /**
+     * Perform a file store operation in exclusive mode (under {@link serializationLock}).
+     * and no outstanding pipeline operations are in progress.
+     *
+     * @param operation to execute
+     * @return result of operation
+     * @param <T> type of the result
+     */
     public <T> T executeFileStoreOperation(Callable<T> operation) {
         // because serializationExecutor is a single-threaded one and
         // all task submissions to it are done under storeLock,

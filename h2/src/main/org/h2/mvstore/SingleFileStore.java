@@ -214,36 +214,39 @@ public class SingleFileStore extends RandomAccessStore {
     }
 
     @Override
-    public void backup(ZipOutputStream out) throws IOException {
-        String f = correctFileName(FilePath.get(getFileName()).toRealPath().getName());
+    public synchronized void backup(ZipOutputStream out) throws IOException {
+        String f = FilePath.correctFileName(FilePath.get(getFileName()).toRealPath().getName());
         out.putNextEntry(new ZipEntry(f));
         boolean encrypted = originalFileChannel != null;
         FileChannel in = encrypted ? originalFileChannel : fileChannel;
-        long headerSize = HEADER_SIZE + (encrypted ? FileEncrypt.HEADER_LENGTH : 0);
+        int headerSize = HEADER_SIZE + (encrypted ? FileEncrypt.HEADER_LENGTH : 0);
         boolean spaceReused = isSpaceReused();
         try {
             // this will pause and flush chunks pipeline and stop space reuse,
             // to ensure no writes will happen in the middle of the file,
             // only appends and header overwrites, but header will be copied by then
             // with "clean shutdown" mark inserted
+            ByteBuffer buf = ByteBuffer.allocate(headerSize);
             long bytesToCopy = mvStore.executeFilestoreOperation(() -> {
                 boolean wasSpaceReused = setReuseSpace(false);
                 try {
                     // header can not be just written to output stream, with appropriate mark,
                     // but has to be copied from the data file, in case when file is encrypted
                     writeCleanShutdownMark();
-                    long copied = IOUtils.copy(in, out, 0, headerSize);
-                    if (copied != headerSize) {
-                        throw new IOException("Can't copy store header, copied only : " + copied + " bytes");
-                    }
+                    DataUtils.readFully(in, 0, buf);
+                    return ((getFileLengthInUse() - HEADER_SIZE) << 1) | (wasSpaceReused ? 1 : 0);
+                } finally {
                     removeCleanShutdownMark();
-                    return ((size() - HEADER_SIZE) << 1) | (wasSpaceReused ? 1 : 0);
-                } catch (IOException ex) {
-                    throw new RuntimeException(ex);
                 }
             });
             spaceReused = (bytesToCopy & 1) != 0;
             bytesToCopy >>>= 1;
+
+            int headerBytesRead = buf.limit();
+            if (headerBytesRead != headerSize) {
+                throw new IOException("Can't read store header, read only : " + headerBytesRead + " bytes");
+            }
+            out.write(buf.array(), 0, headerSize);
 
             // files main body is copied without any locks held
             long copied = IOUtils.copy(in, out, headerSize, bytesToCopy);
@@ -251,22 +254,8 @@ public class SingleFileStore extends RandomAccessStore {
                 throw new IOException("Unexpected size of backup data: " + copied + ", expected: " + bytesToCopy);
             }
         } finally {
-            mvStore.setReuseSpace(spaceReused);
+            setReuseSpace(spaceReused);
         }
         out.closeEntry();
-    }
-
-    /**
-     * Fix the file name, replacing backslash with slash.
-     *
-     * @param f the file name
-     * @return the corrected file name
-     */
-    public static String correctFileName(String f) {
-        f = f.replace('\\', '/');
-        if (f.startsWith("/")) {
-            f = f.substring(1);
-        }
-        return f;
     }
 }

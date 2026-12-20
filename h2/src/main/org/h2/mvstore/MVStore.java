@@ -1061,6 +1061,26 @@ public final class MVStore implements AutoCloseable {
         return fileStore != null && fileStore.hasChangesSince(lastStoredVersion);
     }
 
+    /**
+     * Perform a MVStore operation in exclusive mode (under {@link storeLock}).
+     * It also ensures that {@link FileStore} is in exclusive mode (locked),
+     * and no outstanding pipeline operations are in progress.
+     *
+     * @param operation to execute
+     */
+    public void executeFilestoreOperation(Runnable operation) {
+        executeFilestoreOperation(Executors.callable(operation));
+    }
+
+    /**
+     * Perform a MVStore operation in exclusive mode (under {@link storeLock}).
+     * It also ensures that {@link FileStore} is in exclusive mode (locked),
+     * and no outstanding pipeline operations are in progress.
+     *
+     * @param operation to execute
+     * @return result of operation
+     * @param <T> type of the result
+     */
     public <T> T executeFilestoreOperation(Callable<T> operation) {
         T result = null;
         storeLock.lock();

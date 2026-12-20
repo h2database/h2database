@@ -13,7 +13,9 @@ import java.util.ConcurrentModificationException;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -60,7 +62,8 @@ public class TestMVStoreConcurrent extends TestMVStore {
         testConcurrentFree();
         testConcurrentStoreAndRemoveMap();
         testConcurrentStoreAndClose();
-        testConcurrentOnlineBackup();
+        testConcurrentOnlineBackup(false);
+        testConcurrentOnlineBackup(true);
         testConcurrentMap();
         testConcurrentIterate();
         testConcurrentWrite();
@@ -578,31 +581,43 @@ public class TestMVStoreConcurrent extends TestMVStore {
         }
     }
 
-    private void testConcurrentOnlineBackup() throws Exception {
+    private void testConcurrentOnlineBackup(boolean encrypted) throws Exception {
         String fileName = getBaseDir() + "/" + getTestName();
         String fileNameRestore = getBaseDir() + "/" + getTestName() + ".bck";
         FileUtils.delete(fileName);
         FileUtils.delete(fileNameRestore);
-        try (final MVStore s = openStore(fileName)) {
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        AtomicInteger mapSize = new AtomicInteger(0);
+        try (MVStore s = new MVStore.Builder()
+                                    .fileName(fileName)
+                                    .keysPerPage(20)
+                                    .encryptionKey(encrypted ? "secret".toCharArray() : null)
+                                    .open()) {
             final MVMap<Integer, byte[]> map = s.openMap("test");
             final Random r = new Random();
             Task task = new Task() {
                 @Override
                 public void call() throws Exception {
-                    while (!stop) {
+                    for (int runCount = 1; !stop && !barrier.isBroken(); runCount++) {
                         for (int i = 0; i < 10; i++) {
-                            map.put(i, new byte[100 * r.nextInt(100)]);
+                            int key = r.nextInt(2_000);
+                            map.put(key, new byte[r.nextInt(1_000)]);
                         }
                         s.commit();
-                        map.clear();
-                        s.commit();
+
                         long len = s.getFileStore().size();
                         if (len > 1024 * 1024) {
-                            // slow down writing a lot
-                            Thread.sleep(200);
-                        } else if (len > 20 * 1024) {
                             // slow down writing
                             Thread.sleep(20);
+                        }
+
+                        if(runCount % 20 == 0) {
+                            try {
+                                mapSize.set(map.size());
+                                barrier.await();
+                            } catch (BrokenBarrierException e) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -610,10 +625,13 @@ public class TestMVStoreConcurrent extends TestMVStore {
             task.execute();
             try {
                 String archiveName = fileNameRestore + ".zip";
+                int expectedSize;
                 for (int i = 0; i < 10; i++) {
                     FileUtils.delete(archiveName);
                     try (OutputStream out = FileUtils.newOutputStream(archiveName, false)) {
                         try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                            barrier.await();
+                            expectedSize = mapSize.get();
                             s.getFileStore().backup(zip);
                         }
                     }
@@ -628,16 +646,23 @@ public class TestMVStoreConcurrent extends TestMVStore {
                         }
                     }
 
-                    try (MVStore s2 = openStore(fileNameRestore)) {
+                    try (MVStore s2 = new MVStore.Builder()
+                                                .fileName(fileNameRestore)
+                                                .encryptionKey(encrypted ? "secret".toCharArray() : null)
+                                                .open()) {
                         MVMap<Integer, byte[]> test = s2.openMap("test");
                         for (Integer k : test.keySet()) {
                             test.get(k);
                         }
+                        int size = test.size();
+                        println("Restored size: " + size + ", expected at least " + expectedSize);
+                        assertTrue(size >= expectedSize);
                     }
                     // let it compact
                     Thread.sleep(10);
                 }
             } finally {
+                barrier.reset();
                 task.get();
             }
         }

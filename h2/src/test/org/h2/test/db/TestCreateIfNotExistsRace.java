@@ -40,39 +40,31 @@ public class TestCreateIfNotExistsRace extends TestDb {
 
     @Override
     public void test() throws Exception {
-        try (Connection keeper = getConnection("createIfNotExistsRace");
-                Statement stat = keeper.createStatement()) {
-            stat.execute("CREATE TABLE IF NOT EXISTS TAB_INE(ID INT)");
-        }
         testRace("CREATE SEQUENCE IF NOT EXISTS SEQ_INE", "DROP SEQUENCE IF EXISTS SEQ_INE",
-                "CREATE SEQUENCE SEQ_INE");
+                "CREATE SEQUENCE SEQ_INE", false);
         testRace("CREATE DOMAIN IF NOT EXISTS DOM_INE AS INT", "DROP DOMAIN IF EXISTS DOM_INE",
-                "CREATE DOMAIN DOM_INE AS INT");
+                "CREATE DOMAIN DOM_INE AS INT", false);
         testRace("CREATE CONSTANT IF NOT EXISTS CON_INE VALUE 1", "DROP CONSTANT IF EXISTS CON_INE",
-                "CREATE CONSTANT CON_INE VALUE 1");
+                "CREATE CONSTANT CON_INE VALUE 1", false);
         testRace("CREATE AGGREGATE IF NOT EXISTS AGG_INE FOR \"org.h2.test.scripts.Aggregate1\"",
                 "DROP AGGREGATE IF EXISTS AGG_INE",
-                "CREATE AGGREGATE AGG_INE FOR \"org.h2.test.scripts.Aggregate1\"");
+                "CREATE AGGREGATE AGG_INE FOR \"org.h2.test.scripts.Aggregate1\"", false);
         testRace("CREATE TRIGGER IF NOT EXISTS TRG_INE BEFORE INSERT ON TAB_INE "
                 + "CALL \"" + RaceTrigger.class.getName() + "\"",
                 "DROP TRIGGER IF EXISTS TRG_INE",
                 "CREATE TRIGGER TRG_INE BEFORE INSERT ON TAB_INE "
-                        + "CALL \"" + RaceTrigger.class.getName() + "\"");
+                        + "CALL \"" + RaceTrigger.class.getName() + "\"", true);
         testRace("CREATE VIEW IF NOT EXISTS VW_INE AS SELECT ID FROM TAB_INE",
-                "DROP VIEW IF EXISTS VW_INE", "CREATE VIEW VW_INE AS SELECT ID FROM TAB_INE");
+                "DROP VIEW IF EXISTS VW_INE", "CREATE VIEW VW_INE AS SELECT ID FROM TAB_INE", true);
         testRace("CREATE ROLE IF NOT EXISTS ROLE_INE", "DROP ROLE IF EXISTS ROLE_INE",
-                "CREATE ROLE ROLE_INE");
+                "CREATE ROLE ROLE_INE", false);
         testRace("CREATE USER IF NOT EXISTS USR_INE PASSWORD ''", "DROP USER IF EXISTS USR_INE",
-                "CREATE USER USR_INE PASSWORD ''");
+                "CREATE USER USR_INE PASSWORD ''", false);
         testRace("CREATE ALIAS IF NOT EXISTS ALS_INE FOR \"java.lang.System.getProperty\"",
                 "DROP ALIAS IF EXISTS ALS_INE",
-                "CREATE ALIAS ALS_INE FOR \"java.lang.System.getProperty\"");
+                "CREATE ALIAS ALS_INE FOR \"java.lang.System.getProperty\"", false);
         if (!config.memory && !config.networked) {
             testLinkedTableRace();
-        }
-        try (Connection keeper = getConnection("createIfNotExistsRace");
-                Statement stat = keeper.createStatement()) {
-            stat.execute("DROP TABLE IF EXISTS TAB_INE");
         }
         deleteDb("createIfNotExistsRace");
     }
@@ -88,7 +80,7 @@ public class TestCreateIfNotExistsRace extends TestDb {
                 + "', '" + getPassword() + "', 'PUBLIC.TAB_INE')",
                 "DROP TABLE IF EXISTS LNK_INE",
                 "CREATE LINKED TABLE LNK_INE(NULL, '" + url + "', '" + getUser() + "', '"
-                        + getPassword() + "', 'PUBLIC.TAB_INE')");
+                        + getPassword() + "', 'PUBLIC.TAB_INE')", false);
         deleteDb("createIfNotExistsRaceTarget");
     }
 
@@ -101,12 +93,19 @@ public class TestCreateIfNotExistsRace extends TestDb {
      * Finally a CREATE without IF NOT EXISTS must fail with the user-facing
      * duplicate error, proving that exactly one object was created.
      */
-    private void testRace(String createIfNotExists, String drop, String create) throws Exception {
+    private void testRace(String createIfNotExists, String drop, String create, boolean needsTable)
+            throws Exception {
         int threads = 4, rounds = 40;
         AtomicReference<Throwable> failure = new AtomicReference<>();
         try (Connection keeper = getConnection("createIfNotExistsRace");
                 Statement keeperStat = keeper.createStatement()) {
             keeperStat.execute(drop);
+            if (needsTable) {
+                // in memory configurations the keeper's database is dropped
+                // when the previous keeper closed, so create the table here,
+                // from the connection that stays open during the race
+                keeperStat.execute("CREATE TABLE IF NOT EXISTS TAB_INE(ID INT)");
+            }
             CyclicBarrier afterDrop = new CyclicBarrier(threads + 1);
             CyclicBarrier afterCreate = new CyclicBarrier(threads + 1);
             Thread[] ts = new Thread[threads];

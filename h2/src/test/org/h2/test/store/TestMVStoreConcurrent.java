@@ -655,8 +655,9 @@ public class TestMVStoreConcurrent extends TestMVStore {
                             test.get(k);
                         }
                         int size = test.size();
-                        println("Restored size: " + size + ", expected at least " + expectedSize);
-                        assertTrue(size >= expectedSize);
+//                        println("Restored size: " + size + ", expected at least " + expectedSize);
+                        assertTrue("Restored size: " + size + ", expected at least " + expectedSize,
+                                    size >= expectedSize);
                     }
                     // let it compact
                     Thread.sleep(10);

@@ -1433,6 +1433,11 @@ public abstract class FileStore<C extends Chunk<C>>
      */
     protected abstract void markUsed(long pos, int length);
 
+    /**
+     * Backup the store content to the given output stream.
+     * @param out the output stream
+     * @throws IOException on I/O exception
+     */
     public abstract void backup(ZipOutputStream out) throws IOException;
 
     protected final ConcurrentMap<Integer, C> getChunks() {

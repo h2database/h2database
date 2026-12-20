@@ -213,6 +213,14 @@ public class SingleFileStore extends RandomAccessStore {
         }
     }
 
+    /**
+     * Backup the store content to the given output stream.
+     * Concurrent backup operations are serialized on this FileStore monitor, and such usage is strongly discouraged.
+     * This is because during backup, store is not reusing disk space (append only mode),
+     * and in presence of heavy updates, it may lead to an uncontrolled file growth.
+     * @param out the output stream
+     * @throws IOException on I/O exception
+     */
     @Override
     public synchronized void backup(ZipOutputStream out) throws IOException {
         String f = FilePath.correctFileName(FilePath.get(getFileName()).toRealPath().getName());

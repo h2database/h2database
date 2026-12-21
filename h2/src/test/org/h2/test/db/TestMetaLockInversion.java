@@ -21,6 +21,14 @@ import org.h2.test.TestDb;
  * While a statement that holds the metadata lock is paused inside its
  * metadata-locked window (the check of ALTER TABLE ... ADD CONSTRAINT is
  * validated against existing rows there, so the check expression can block),
+ * another session issuing CREATE SCHEMA or CREATE ROLE must simply wait for
+ * the metadata lock. The same applies to a session that drops an object of
+ * its own local temporary table: the removal of session-local temporary
+ * objects waits for the metadata lock (in the removal of the meta row). If the
+ * waiter holds the database monitor during that wait, the lock orders invert:
+ * the metadata lock holder needs the same monitor in addSchemaObject() before
+ * it can release, and the waiter can only finish by failing with the lock
+ * timeout 50200 "Timeout trying to lock table SYS".
  * another session issuing CREATE SCHEMA, CREATE ROLE, DROP ROLE, DROP USER,
  * DROP SCHEMA, ALTER TABLE ... ALTER COLUMN, or ALTER TABLE ... ADD COLUMN
  * must simply wait for the metadata lock. If the waiter holds the database
@@ -54,6 +62,10 @@ public class TestMetaLockInversion extends TestDb {
     public void test() throws Exception {
         testWaitWithoutMonitor("CREATE SCHEMA S_INV AUTHORIZATION SA");
         testWaitWithoutMonitor("CREATE ROLE R_INV");
+        testWaitWithoutMonitorTemp("CREATE INDEX IDX_INV_W ON T_INV_W(ID)",
+                "DROP INDEX IDX_INV_W");
+        testWaitWithoutMonitorTemp("ALTER TABLE T_INV_W ADD CONSTRAINT CK_INV_W CHECK(ID > 0)",
+                "ALTER TABLE T_INV_W DROP CONSTRAINT CK_INV_W");
         testWaitWithoutMonitor("DROP ROLE R_INV", "CREATE ROLE R_INV");
         testWaitWithoutMonitor("DROP USER U_INV", "CREATE USER U_INV PASSWORD 'x'");
         testWaitWithoutMonitor("DROP SCHEMA S_INV2", "CREATE SCHEMA S_INV2 AUTHORIZATION SA");
@@ -119,6 +131,65 @@ public class TestMetaLockInversion extends TestDb {
         }
     }
 
+    /**
+     * Same choreography as {@link #testWaitWithoutMonitor(String)}, but the
+     * waiter owns a local temporary object that is created before the paused
+     * statement takes the metadata lock and is dropped by the waiter
+     * statement, which must run on the connection that owns that object.
+     *
+     * @param setup the statement that creates the temporary object
+     * @param waiterStatement the statement that drops it
+     * @throws Exception if the test fails
+     */
+    private void testWaitWithoutMonitorTemp(String setup, String waiterStatement) throws Exception {
+        deleteDb("metaLockInversion");
+        ENTERED.set(new CountDownLatch(1));
+        RELEASE.set(new CountDownLatch(1));
+        AtomicReference<String> holderResult = new AtomicReference<>();
+        AtomicReference<String> waiterResult = new AtomicReference<>();
+        try (Connection keeper = getConnection("metaLockInversion")) {
+            try (Statement stat = keeper.createStatement()) {
+                stat.execute("CREATE TABLE T(V INT)");
+                stat.execute("INSERT INTO T(V) VALUES 1");
+                stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
+            }
+            // the temporary object is created while the metadata lock is
+            // still free, and the connection that owns it stays open
+            try (Connection waiter = getConnection("metaLockInversion")) {
+                try (Statement stat = waiter.createStatement()) {
+                    // the waiter must have time to enter and stay in its wait
+                    // until the test releases the paused statement
+                    stat.execute("SET LOCK_TIMEOUT 60000");
+                    stat.execute("CREATE LOCAL TEMPORARY TABLE T_INV_W(ID INT)");
+                    stat.execute(setup);
+                }
+                Thread holder = new Thread(() -> runStatement(
+                        "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));
+                Thread waiterThread = new Thread(() -> runStatementOn(waiter, waiterStatement,
+                        waiterResult));
+                holder.start();
+                assertTrue("the paused statement did not reach the metadata-locked window",
+                        ENTERED.get().await(120, TimeUnit.SECONDS));
+                waiterThread.start();
+                // The metadata lock is held, so the waiter cannot complete
+                // before it is released; this only confirms that it has
+                // entered its wait.
+                waiterThread.join(5_000);
+                assertTrue("the waiter statement completed while the metadata lock was still "
+                        + "held; holder=" + holderResult.get() + " waiter=" + waiterResult.get(),
+                        waiterThread.isAlive());
+                RELEASE.get().countDown();
+                holder.join(130_000);
+                waiterThread.join(130_000);
+                assertEquals("holder", "OK", holderResult.get());
+                assertEquals("waiter", "OK", waiterResult.get());
+            }
+        } finally {
+            ENTERED.set(new CountDownLatch(1));
+            RELEASE.set(new CountDownLatch(1));
+        }
+    }
+
     private void runStatement(String statement,
             AtomicReference<String> result) {
         try (Connection conn = getConnection("metaLockInversion");
@@ -126,6 +197,16 @@ public class TestMetaLockInversion extends TestDb {
             // the waiter must have time to enter and stay in its wait until
             // the test releases the paused statement
             stat.execute("SET LOCK_TIMEOUT 60000");
+            stat.execute(statement);
+            result.set("OK");
+        } catch (Throwable t) {
+            result.set(t.toString());
+        }
+    }
+
+    private void runStatementOn(Connection conn, String statement,
+            AtomicReference<String> result) {
+        try (Statement stat = conn.createStatement()) {
             stat.execute(statement);
             result.set("OK");
         } catch (Throwable t) {

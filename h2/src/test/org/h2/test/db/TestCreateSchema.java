@@ -57,6 +57,11 @@ public class TestCreateSchema extends TestDb {
                     ts[i] = new Thread(() -> {
                         try (Connection conn = getConnection("createSchema");
                                 Statement stat = conn.createStatement()) {
+                            // The race detects the internal duplicate-insert
+                            // error, not a lock timeout. The CI runs with a
+                            // small heap, so a stalled round must not fail
+                            // the race with the default lock timeout.
+                            stat.execute("SET LOCK_TIMEOUT 60000");
                             barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
                             stat.execute("CREATE SCHEMA IF NOT EXISTS " + schemaName);
                         } catch (Throwable t) {

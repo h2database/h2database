@@ -57,6 +57,7 @@ import org.h2.schema.UserDefinedFunction;
 import org.h2.table.Column;
 import org.h2.table.PlanItem;
 import org.h2.table.Table;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
 import org.h2.util.HasSQL;
 import org.h2.util.IOUtils;
@@ -334,6 +335,18 @@ public class ScriptCommand extends ScriptBase {
                 add("DROP ALIAS IF EXISTS SYSTEM_COMBINE_CLOB", true);
                 add("DROP ALIAS IF EXISTS SYSTEM_COMBINE_BLOB", true);
                 tempLobTableCreated = false;
+            }
+            // Generate CREATE SYNONYM ...
+            for (Schema schema : schemas) {
+                for (TableSynonym synonym : sorted(schema.getAllSynonyms(), TableSynonym.class)) {
+                    if (excludeTable(synonym.getSynonymFor())) {
+                        continue;
+                    }
+                    if (drop) {
+                        add(synonym.getDropSQL(), false);
+                    }
+                    add(synonym.getCreateSQL(), false);
+                }
             }
             // Generate CREATE CONSTRAINT ...
             ArrayList<Constraint> constraints = new ArrayList<>();

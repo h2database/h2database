@@ -99,6 +99,10 @@ public class TestCreateIfNotExistsRace extends TestDb {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         try (Connection keeper = getConnection("createIfNotExistsRace");
                 Statement keeperStat = keeper.createStatement()) {
+            // The race detects the internal duplicate-insert error, not a
+            // lock timeout. The CI runs with a small heap, so a stalled
+            // round must not fail the race with the default lock timeout.
+            keeperStat.execute("SET LOCK_TIMEOUT 60000");
             keeperStat.execute(drop);
             if (needsTable) {
                 // in memory configurations the keeper's database is dropped
@@ -113,6 +117,7 @@ public class TestCreateIfNotExistsRace extends TestDb {
                 ts[i] = new Thread(() -> {
                     try (Connection conn = getConnection("createIfNotExistsRace");
                             Statement stat = conn.createStatement()) {
+                        stat.execute("SET LOCK_TIMEOUT 60000");
                         for (int round = 0; round < rounds; round++) {
                             afterDrop.await(10, TimeUnit.SECONDS);
                             try {

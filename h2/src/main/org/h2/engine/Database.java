@@ -1632,24 +1632,32 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param session the session
      * @param obj the object to remove
      */
-    public synchronized void removeDatabaseObject(SessionLocal session, DbObject obj) {
+    public void removeDatabaseObject(SessionLocal session, DbObject obj) {
         checkWritingAllowed();
         String objName = obj.getName();
         int type = obj.getType();
         ConcurrentHashMap<String, DbObject> map = getMap(type);
-        if (SysProperties.CHECK && !map.containsKey(objName)) {
-            throw DbException.getInternalError("not found: " + objName);
-        }
         Comment comment = findComment(obj);
+        // Wait for the metadata lock before taking the monitor on this
+        // database object. Otherwise a session that holds the metadata lock
+        // and needs the monitor (addSchemaObject(), removeSchemaObject(),
+        // other addDatabaseObject() / removeDatabaseObject() calls) is
+        // blocked by this wait, which inverts the lock order and can only
+        // be resolved by the metadata lock timeout of the waiter.
         lockMeta(session);
-        if (comment != null) {
-            removeDatabaseObject(session, comment);
+        synchronized (this) {
+            if (SysProperties.CHECK && !map.containsKey(objName)) {
+                throw DbException.getInternalError("not found: " + objName);
+            }
+            if (comment != null) {
+                removeDatabaseObject(session, comment);
+            }
+            int id = obj.getId();
+            obj.removeChildrenAndResources(session);
+            map.remove(objName);
+            removeMeta(session, id);
+            clearQueryCache(id);
         }
-        int id = obj.getId();
-        obj.removeChildrenAndResources(session);
-        map.remove(objName);
-        removeMeta(session, id);
-        clearQueryCache(id);
     }
 
     /**

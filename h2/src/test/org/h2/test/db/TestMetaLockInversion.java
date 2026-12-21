@@ -29,6 +29,14 @@ import org.h2.test.TestDb;
  * the metadata lock holder needs the same monitor in addSchemaObject() before
  * it can release, and the waiter can only finish by failing with the lock
  * timeout 50200 "Timeout trying to lock table SYS".
+ * another session issuing CREATE SCHEMA, CREATE ROLE, DROP ROLE, DROP USER,
+ * DROP SCHEMA, ALTER TABLE ... ALTER COLUMN, or ALTER TABLE ... ADD COLUMN
+ * must simply wait for the metadata lock. If the waiter holds the database
+ * monitor during that wait (in removeDatabaseObject(), or in createTable()
+ * which AlterTableAlterColumn reaches without holding the metadata lock), the
+ * lock orders invert: the metadata lock holder needs the same monitor in
+ * addSchemaObject() before it can release, and the waiter can only finish by
+ * failing with the lock timeout 50200 "Timeout trying to lock table SYS".
  */
 public class TestMetaLockInversion extends TestDb {
 
@@ -58,6 +66,13 @@ public class TestMetaLockInversion extends TestDb {
                 "DROP INDEX IDX_INV_W");
         testWaitWithoutMonitorTemp("ALTER TABLE T_INV_W ADD CONSTRAINT CK_INV_W CHECK(ID > 0)",
                 "ALTER TABLE T_INV_W DROP CONSTRAINT CK_INV_W");
+        testWaitWithoutMonitor("DROP ROLE R_INV", "CREATE ROLE R_INV");
+        testWaitWithoutMonitor("DROP USER U_INV", "CREATE USER U_INV PASSWORD 'x'");
+        testWaitWithoutMonitor("DROP SCHEMA S_INV2", "CREATE SCHEMA S_INV2 AUTHORIZATION SA");
+        testWaitWithoutMonitor("ALTER TABLE T2 ALTER COLUMN W SET DATA TYPE VARCHAR(30)",
+                "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
+        testWaitWithoutMonitor("ALTER TABLE T2 ADD COLUMN X INT",
+                "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
         deleteDb("metaLockInversion");
     }
 
@@ -76,7 +91,8 @@ public class TestMetaLockInversion extends TestDb {
         return value;
     }
 
-    private void testWaitWithoutMonitor(String waiterStatement) throws Exception {
+    private void testWaitWithoutMonitor(String waiterStatement, String... setup)
+            throws Exception {
         deleteDb("metaLockInversion");
         ENTERED.set(new CountDownLatch(1));
         RELEASE.set(new CountDownLatch(1));
@@ -87,6 +103,9 @@ public class TestMetaLockInversion extends TestDb {
                 stat.execute("CREATE TABLE T(V INT)");
                 stat.execute("INSERT INTO T(V) VALUES 1");
                 stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
+                for (String s : setup) {
+                    stat.execute(s);
+                }
             }
             Thread holder = new Thread(() -> runStatement(
                     "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));

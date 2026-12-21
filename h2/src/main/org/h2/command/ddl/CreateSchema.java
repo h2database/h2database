@@ -41,23 +41,25 @@ public class CreateSchema extends DefineCommand {
         if (owner == null) {
             throw DbException.get(ErrorCode.USER_OR_ROLE_NOT_FOUND_1, authorization);
         }
-        // Check for existence and insert the schema under the same monitor
-        // that addDatabaseObject() uses, so that a concurrent CREATE SCHEMA
-        // cannot win between the check and the insert. Otherwise a schema
-        // created in between would cause the internal error "object already
-        // exists" instead of the no-op that IF NOT EXISTS promises.
-        synchronized (db) {
-            if (db.findSchema(schemaName) != null) {
-                if (ifNotExists) {
-                    return 0;
-                }
-                throw DbException.get(ErrorCode.SCHEMA_ALREADY_EXISTS_1, schemaName);
+        // Check for existence and insert the schema under the metadata lock,
+        // so that a concurrent CREATE SCHEMA cannot win between the check and
+        // the insert. Otherwise a schema created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises. Like CreateTable, wait for the metadata
+        // lock before any other locking, without holding the monitor of the
+        // database object, so that the wait cannot invert against sessions
+        // that hold the metadata lock and need that monitor.
+        db.lockMeta(session);
+        if (db.findSchema(schemaName) != null) {
+            if (ifNotExists) {
+                return 0;
             }
-            int id = getObjectId();
-            Schema schema = new Schema(db, id, schemaName, owner, false);
-            schema.setTableEngineParams(tableEngineParams);
-            db.addDatabaseObject(session, schema);
+            throw DbException.get(ErrorCode.SCHEMA_ALREADY_EXISTS_1, schemaName);
         }
+        int id = getObjectId();
+        Schema schema = new Schema(db, id, schemaName, owner, false);
+        schema.setTableEngineParams(tableEngineParams);
+        db.addDatabaseObject(session, schema);
         return 0;
     }
 

@@ -36,6 +36,13 @@ public class CreateFunctionAlias extends SchemaCommand {
         session.getUser().checkAdmin();
         Database db = getDatabase();
         Schema schema = getSchema();
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE ALIAS waits before
+        // its own check instead of winning between this check and the
+        // insert. Otherwise an alias created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises.
+        db.lockMeta(session);
         if (schema.findFunctionOrAggregate(aliasName) != null) {
             if (!ifNotExists) {
                 throw DbException.get(ErrorCode.FUNCTION_ALIAS_ALREADY_EXISTS_1, aliasName);

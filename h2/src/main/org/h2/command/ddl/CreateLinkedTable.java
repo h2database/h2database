@@ -85,6 +85,13 @@ public class CreateLinkedTable extends SchemaCommand {
     public long update() {
         session.getUser().checkAdmin();
         Database db = getDatabase();
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE LINKED TABLE waits
+        // before its own check instead of winning between this check and the
+        // insert. Otherwise a table created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises.
+        db.lockMeta(session);
         if (getSchema().resolveTableOrView(session, tableName) != null) {
             if (ifNotExists) {
                 return 0;

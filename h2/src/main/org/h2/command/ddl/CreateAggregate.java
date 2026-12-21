@@ -33,6 +33,13 @@ public class CreateAggregate extends SchemaCommand {
         session.getUser().checkAdmin();
         Database db = getDatabase();
         Schema schema = getSchema();
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE AGGREGATE waits
+        // before its own check instead of winning between this check and the
+        // insert. Otherwise an aggregate created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises.
+        db.lockMeta(session);
         if (schema.findFunctionOrAggregate(name) != null) {
             if (!ifNotExists) {
                 throw DbException.get(ErrorCode.FUNCTION_ALIAS_ALREADY_EXISTS_1, name);

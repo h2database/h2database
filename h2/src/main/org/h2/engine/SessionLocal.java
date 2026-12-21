@@ -497,6 +497,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public void removeLocalTempTableIndex(Index index) {
         if (localTempTableIndexes != null) {
             localTempTableIndexes.remove(index.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 index.removeChildrenAndResources(this);
             }
@@ -554,6 +561,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     void removeLocalTempTableConstraint(Constraint constraint) {
         if (localTempTableConstraints != null) {
             localTempTableConstraints.remove(constraint.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 constraint.removeChildrenAndResources(this);
             }

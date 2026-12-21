@@ -121,6 +121,11 @@ public abstract class Table extends SchemaObject {
         for (Constraint constraint : getConstraints()) {
             constraint.rebuild();
         }
+        if (synonyms != null) {
+            for (TableSynonym synonym : synonyms) {
+                synonym.synonymForRenamed(newName);
+            }
+        }
     }
 
     public boolean isView() {

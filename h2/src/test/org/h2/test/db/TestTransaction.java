@@ -54,6 +54,7 @@ public class TestTransaction extends TestDb {
         testSetTransaction();
         testReferential();
         testSavepoint();
+        testSavepointInvalidation();
         testIsolation();
         testIsolationLevels();
         testIsolationLevels2();
@@ -742,6 +743,41 @@ public class TestTransaction extends TestDb {
             checkTableCount(stat, "TEST0", count[0]);
             checkTableCount(stat, "TEST1", count[1]);
         }
+        conn.close();
+    }
+
+    private void testSavepointInvalidation() throws SQLException {
+        deleteDb("transaction");
+        Connection conn = getConnection("transaction");
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, V INT)");
+        stat.execute("CREATE UNIQUE INDEX TEST_V ON TEST(V)");
+        conn.setAutoCommit(false);
+        stat.execute("SAVEPOINT SP1");
+        stat.execute("INSERT INTO TEST VALUES(1, 1)");
+        stat.execute("SAVEPOINT SP2");
+        stat.execute("ROLLBACK TO SAVEPOINT SP1");
+        // Savepoints created after the rollback target are invalidated,
+        // the target itself remains valid.
+        assertThrows(ErrorCode.SAVEPOINT_IS_INVALID_1, stat).
+                execute("ROLLBACK TO SAVEPOINT SP2");
+        stat.execute("ROLLBACK TO SAVEPOINT SP1");
+        stat.execute("INSERT INTO TEST VALUES(10, 100)");
+        conn.commit();
+        ResultSet rs = stat.executeQuery("SELECT ID FROM TEST WHERE V = 100");
+        assertTrue(rs.next());
+        assertEquals(10, rs.getInt(1));
+        assertFalse(rs.next());
+        assertThrows(ErrorCode.DUPLICATE_KEY_1, stat).
+                execute("INSERT INTO TEST VALUES(20, 100)");
+        // Also without writes between the savepoints.
+        stat.execute("SAVEPOINT SP3");
+        stat.execute("SAVEPOINT SP4");
+        stat.execute("ROLLBACK TO SAVEPOINT SP3");
+        assertThrows(ErrorCode.SAVEPOINT_IS_INVALID_1, stat).
+                execute("ROLLBACK TO SAVEPOINT SP4");
+        conn.rollback();
+        stat.execute("DROP TABLE TEST");
         conn.close();
     }
 

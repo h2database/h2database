@@ -41,6 +41,7 @@ import org.h2.jdbc.JdbcClob;
 import org.h2.jdbc.JdbcConnection;
 import org.h2.jdbc.JdbcLob;
 import org.h2.jdbc.JdbcResultSet;
+import org.h2.jdbc.JdbcResultSetMetaData;
 import org.h2.jdbc.JdbcSQLXML;
 import org.h2.message.DbException;
 import org.h2.message.TraceObject;
@@ -230,8 +231,9 @@ public final class ValueToObjectConverter extends TraceObject {
             Value[] list = new Value[columnCount];
             Iterator<Entry<String, TypeInfo>> iterator = columns.entrySet().iterator();
             for (int j = 0; j < columnCount; j++) {
-                list[j] = ValueToObjectConverter.objectToValue(session, rs.getObject(j + 1),
-                        iterator.next().getValue().getValueType());
+                TypeInfo type = iterator.next().getValue();
+                Value v = ValueToObjectConverter.objectToValue(session, rs.getObject(j + 1), type.getValueType());
+                list[j] = meta instanceof JdbcResultSetMetaData ? v.convertTo(type, session) : v;
             }
             if (rs.next()) {
                 throw DbException.get(ErrorCode.DATA_CONVERSION_ERROR_1, "Multi-row ResultSet to ROW value");
@@ -252,7 +254,9 @@ public final class ValueToObjectConverter extends TraceObject {
             int precision = meta.getPrecision(i + 1);
             int scale = meta.getScale(i + 1);
             TypeInfo typeInfo;
-            if (columnType == Value.ARRAY && columnTypeName.endsWith(" ARRAY")) {
+            if (meta instanceof JdbcResultSetMetaData) {
+                typeInfo = ((JdbcResultSetMetaData) meta).getColumnTypeInfo(i + 1);
+            } else if (columnType == Value.ARRAY && columnTypeName.endsWith(" ARRAY")) {
                 typeInfo = TypeInfo
                         .getTypeInfo(Value.ARRAY, -1L, 0,
                                 TypeInfo.getTypeInfo(DataType.getTypeByName(

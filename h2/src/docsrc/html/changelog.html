@@ -21,6 +21,7 @@ Change Log
 
 <h2>Next Version (unreleased)</h2>
 <ul>
+    <li>User-defined table functions fail when the result has an ENUM, ROW, GEOMETRY(type) or parameterized ARRAY column</li>
     <li>CREATE LINKED TABLE fails for a table with an ARRAY column</li>
     <li>Issue #4673: Fix regression in outstanding transaction handling on restart to preserve atomicity</li>
     <li>IN, ANY and ALL with a subquery return UNKNOWN when a row or array has a NULL element even if another element decides the comparison</li>

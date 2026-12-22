@@ -131,6 +131,13 @@ public class MVTable extends TableBase {
      * prevent starvation, since Java's synchronized locking is biased.
      */
     private final ArrayDeque<SessionLocal> waitingSessions = new ArrayDeque<>();
+
+    /**
+     * Whether the table has been removed from the schema. Sessions that wait
+     * for a lock on a dropped table must not get it, otherwise they would
+     * apply their changes to a table that no longer exists.
+     */
+    private volatile boolean dropped;
     private final Trace traceLock;
     private final AtomicInteger changesUntilAnalyze;
     private int nextAnalyze;
@@ -206,8 +213,14 @@ public class MVTable extends TableBase {
         long max = 0L;
         boolean checkDeadlock = false;
         while (true) {
+            if (dropped) {
+                // the table has been removed from the schema while this
+                // session was waiting; its changes would be lost
+                throw DbException.get(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, getName());
+            }
             // if I'm the next one in the queue
-            if (waitingSessions.getFirst() == session && lockExclusiveSession == null) {
+            if (!waitingSessions.isEmpty() && waitingSessions.getFirst() == session
+                    && lockExclusiveSession == null) {
                 if (doLock2(session, lockType)) {
                     return;
                 }
@@ -591,6 +604,13 @@ public class MVTable extends TableBase {
 
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
+        synchronized (this) {
+            dropped = true;
+            // wake up the sessions that wait for the lock so that they fail
+            // instead of applying their changes to the dropped table
+            waitingSessions.clear();
+            notifyAll();
+        }
         if (containsLargeObject) {
             // unfortunately, the data is gone on rollback
             truncate(session);

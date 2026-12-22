@@ -38,6 +38,7 @@ public class AlterDomainExpressions extends AlterDomain {
 
     @Override
     long update(Schema schema, Domain domain) {
+        CreateDomain.checkNoTableReference(expression);
         switch (type) {
         case CommandInterface.ALTER_DOMAIN_DEFAULT:
             domain.setDefaultExpression(session, expression);

@@ -221,7 +221,7 @@ public final class ConditionInQuery extends PredicateWithSubquery {
 
     @Override
     public void createIndexConditions(SessionLocal session, TableFilter filter) {
-        if (not || whenOperand || compareType != Comparison.EQUAL
+        if (not || whenOperand || all || compareType != Comparison.EQUAL
                 || !session.getDatabase().getSettings().optimizeInList) {
             return;
         }

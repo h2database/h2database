@@ -52,6 +52,7 @@ public class TestLinkedTable extends TestDb {
         testCachingResults();
         testLinkedTableInReadOnlyDb();
         testGeometry();
+        testArray();
         testFetchSize();
         testFetchSizeWithAutoCommit();
         testQuotedIdentifiers();
@@ -715,6 +716,29 @@ public class TestLinkedTable extends TestDb {
             assertTrue(rs.next());
             assertEquals("POINT (1 1)", rs.getString("THE_GEOM"));
             assertEquals("SRID=4326;POINT (2 2)", rs.getString("THE_GEOM_2"));
+        }
+        sb.execute("DROP TABLE T");
+        ca.close();
+        cb.close();
+    }
+
+    private void testArray() throws SQLException {
+        if (config.memory) {
+            return;
+        }
+        org.h2.Driver.load();
+        Connection ca = DriverManager.getConnection("jdbc:h2:mem:one", "sa", "sa");
+        Connection cb = DriverManager.getConnection("jdbc:h2:mem:two", "sa", "sa");
+        Statement sa = ca.createStatement();
+        Statement sb = cb.createStatement();
+        sa.execute("CREATE TABLE TEST(A VARCHAR(10) ARRAY, B INTEGER ARRAY ARRAY)");
+        sa.execute("INSERT INTO TEST VALUES (ARRAY['a'], ARRAY[ARRAY[1]])");
+        sb.execute("CREATE LINKED TABLE T(NULL, 'jdbc:h2:mem:one', 'sa', 'sa', 'TEST')");
+        try (ResultSet rs = sb.executeQuery("SELECT * FROM T")) {
+            assertTrue(rs.next());
+            assertEquals("CHARACTER VARYING(10) ARRAY", rs.getMetaData().getColumnTypeName(1));
+            assertEquals("[a]", rs.getString(1));
+            assertEquals("[[1]]", rs.getString(2));
         }
         sb.execute("DROP TABLE T");
         ca.close();

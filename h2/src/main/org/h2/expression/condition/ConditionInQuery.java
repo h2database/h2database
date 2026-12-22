@@ -5,6 +5,8 @@
  */
 package org.h2.expression.condition;
 
+import java.util.Arrays;
+
 import org.h2.command.query.Query;
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
@@ -19,6 +21,7 @@ import org.h2.value.DataType;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
 import org.h2.value.ValueBoolean;
+import org.h2.value.ValueCollectionBase;
 import org.h2.value.ValueNull;
 import org.h2.value.ValueRow;
 
@@ -72,10 +75,11 @@ public final class ConditionInQuery extends PredicateWithSubquery {
         if ((compareType & ~1) == Comparison.EQUAL_NULL_SAFE) {
             return getNullSafeValueSlow(session, rows, left);
         }
-        if (left.containsNull()) {
+        if (left == ValueNull.INSTANCE) {
             return ValueNull.INSTANCE;
         }
-        if (all || compareType != Comparison.EQUAL || !session.getDatabase().getSettings().optimizeInSelect) {
+        if (all || compareType != Comparison.EQUAL || left.containsNull()
+                || !session.getDatabase().getSettings().optimizeInSelect) {
             return getValueSlow(session, rows, left);
         }
         int columnCount = query.getColumnCount();
@@ -97,7 +101,8 @@ public final class ConditionInQuery extends PredicateWithSubquery {
             }
         }
         if (rows.containsNull()) {
-            return ValueNull.INSTANCE;
+            // A different field can make a row or array comparison false even with NULLs.
+            return left instanceof ValueCollectionBase ? getValueSlow(session, rows, left) : ValueNull.INSTANCE;
         }
         return ValueBoolean.get(not);
     }
@@ -105,11 +110,15 @@ public final class ConditionInQuery extends PredicateWithSubquery {
     private Value getValueSlow(SessionLocal session, ResultInterface rows, Value l) {
         // this only returns the correct result if the result has at least one
         // row, and if l is not null
-        boolean simple = l.getValueType() != Value.ROW && query.getColumnCount() == 1;
+        int columnCount = query.getColumnCount();
+        boolean simple = l.getValueType() != Value.ROW && columnCount == 1;
         boolean hasNull = false;
         ValueBoolean searched = ValueBoolean.get(!all);
         while (rows.next()) {
             Value[] currentRow = rows.currentRow();
+            if (!simple && currentRow.length > columnCount) {
+                currentRow = Arrays.copyOf(currentRow, columnCount);
+            }
             Value cmp = Comparison.compare(session, l, simple ? currentRow[0] : ValueRow.get(currentRow),
                     compareType);
             if (cmp == ValueNull.INSTANCE) {

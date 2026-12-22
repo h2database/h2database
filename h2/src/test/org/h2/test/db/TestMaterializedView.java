@@ -33,6 +33,7 @@ public class TestMaterializedView extends TestDb {
         deleteDb("materializedview");
         test1();
         testRefreshChecksSelectRight();
+        testOrReplace();
         deleteDb("materializedview");
     }
 
@@ -108,6 +109,72 @@ public class TestMaterializedView extends TestDb {
         stat.execute("drop schema bobs");
         stat.execute("drop table secret");
         stat.execute("drop user bob");
+        conn.close();
+    }
+
+    private void testOrReplace() throws SQLException {
+        Connection conn = getConnection("materializedview");
+        Statement stat = conn.createStatement();
+        stat.execute("create table t1(a int, b int)");
+        stat.execute("create table t2(c int)");
+        stat.execute("insert into t1 values(1, 10)");
+        stat.execute("insert into t2 values(2)");
+
+        // replacing an existing materialized view must succeed
+        stat.execute("create materialized view mv as select a from t1");
+        stat.execute("create or replace materialized view mv as select a from t1");
+        ResultSet rs = stat.executeQuery("select * from mv");
+        assertTrue(rs.next());
+        assertEquals(rs.getInt(1), 1);
+        assertFalse(rs.next());
+
+        // the replacing query may produce different columns
+        stat.execute("create or replace materialized view mv as select b, a from t1");
+        rs = stat.executeQuery("select * from mv");
+        assertTrue(rs.next());
+        assertEquals(rs.getInt(1), 10);
+        assertEquals(rs.getInt(2), 1);
+        assertFalse(rs.next());
+
+        // refresh still works after a replace
+        stat.execute("insert into t1 values(3, 30)");
+        stat.execute("refresh materialized view mv");
+        rs = stat.executeQuery("select * from mv");
+        assertTrue(rs.next());
+        assertEquals(rs.getInt(1), 10);
+        assertTrue(rs.next());
+        assertEquals(rs.getInt(1), 30);
+        assertFalse(rs.next());
+
+        // a regular view over the materialized view is removed by the
+        // replace, because the replace removes the old view (and the
+        // queries resolve a materialized view to its underlying table, so
+        // the regular view is dropped together with it); the same happens
+        // on a plain DROP MATERIALIZED VIEW
+        stat.execute("create view v as select * from mv");
+        stat.execute("create or replace materialized view mv as select a from t1");
+        assertThrows(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, stat, "select * from v");
+
+        // dependencies of the replaced definition are removed, so the table
+        // that only the old definition used can be dropped
+        stat.execute("create materialized view mv_dep as select c from t2");
+        stat.execute("create or replace materialized view mv_dep as select a from t1");
+        stat.execute("drop table t2");
+
+        // IF NOT EXISTS does not replace the existing view
+        stat.execute("create materialized view if not exists mv as select b from t1");
+        rs = stat.executeQuery("select * from mv");
+        assertEquals(rs.getMetaData().getColumnCount(), 1);
+
+        // OR REPLACE may not replace an object of another type
+        stat.execute("create table mv_other(id int)");
+        assertThrows(ErrorCode.VIEW_ALREADY_EXISTS_1, stat,
+                "create or replace materialized view mv_other as select id from t1");
+        stat.execute("drop table mv_other");
+
+        stat.execute("drop materialized view mv_dep");
+        stat.execute("drop materialized view mv");
+        stat.execute("drop table t1");
         conn.close();
     }
 

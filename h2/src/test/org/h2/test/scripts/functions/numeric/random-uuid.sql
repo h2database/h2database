@@ -12,7 +12,11 @@ SELECT RANDOM_UUID() = RANDOM_UUID();
 CREATE LOCAL TEMPORARY TABLE TEST(X BIGINT PRIMARY KEY, R UUID) AS SELECT X, RANDOM_UUID(7) FROM SYSTEM_RANGE(1, 100);
 > ok
 
-VALUES ((SELECT R FROM TEST WHERE X = 1) < (SELECT R FROM TEST WHERE X = 100));
+-- Only the 48-bit millisecond timestamp of a version 7 UUID is guaranteed to be
+-- ordered; the order of values generated within the same millisecond depends on
+-- the sub-millisecond resolution of the JVM clock, so compare just the timestamp.
+VALUES SUBSTRING(RAWTOHEX((SELECT R FROM TEST WHERE X = 1)) FROM 1 FOR 12)
+    <= SUBSTRING(RAWTOHEX((SELECT R FROM TEST WHERE X = 100)) FROM 1 FOR 12);
 >> TRUE
 
 DROP TABLE TEST;

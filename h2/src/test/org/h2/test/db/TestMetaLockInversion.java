@@ -7,6 +7,8 @@ package org.h2.test.db;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -73,10 +75,10 @@ public class TestMetaLockInversion extends TestDb {
                 "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
         testWaitWithoutMonitor("ALTER TABLE T2 ADD COLUMN X INT",
                 "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
-        testWaitWithoutMonitorSet("SET DEFAULT_LOCK_TIMEOUT 5000");
-        testWaitWithoutMonitorSet("SET WRITE_DELAY 1000");
-        testWaitWithoutMonitorSet("SET MAX_MEMORY_UNDO 50000");
-        testWaitWithoutMonitorSet("SET CLUSTER 'A'");
+        testWaitWithoutMonitorSet("SET DEFAULT_LOCK_TIMEOUT 5000", "DEFAULT_LOCK_TIMEOUT");
+        testWaitWithoutMonitorSet("SET WRITE_DELAY 1000", "WRITE_DELAY");
+        testWaitWithoutMonitorSet("SET MAX_MEMORY_UNDO 50000", "MAX_MEMORY_UNDO");
+        testWaitWithoutMonitorSet("SET CLUSTER 'A'", "CLUSTER");
         testUrlSettingOpenDuringDdl();
         deleteDb("metaLockInversion");
     }
@@ -197,17 +199,24 @@ public class TestMetaLockInversion extends TestDb {
 
     /**
      * Same choreography as {@link #testWaitWithoutMonitor(String, String...)},
-     * but the waiter statement updates a persistent setting. Such statements
-     * update the setting row in the metadata under the monitor of the database
-     * object, so they must wait for the metadata lock before they take that
-     * monitor. SET CLUSTER performs its update with the system session, so the
-     * metadata lock is taken (and the lock timeout is raised) for the system
-     * session; that variant runs in the embedded configurations only.
+     * but the waiter statement updates a persistent setting. A SET of a
+     * setting that does not exist yet reaches addDatabaseObject(), which waits
+     * for the metadata lock before it takes the monitor of the database
+     * object, so it must wait for the metadata lock before that monitor. SET
+     * CLUSTER performs its update with the system session, so the metadata
+     * lock is taken (and the lock timeout is raised) for the system session;
+     * that variant runs in the embedded configurations only. If the
+     * configuration itself carries the setting in the connection URL (the
+     * Engine applies URL settings with a SET command at connection open), the
+     * setting already exists and its update takes the updateMeta() path, which
+     * waits for nothing, so the paused-statement check is skipped for it.
      *
      * @param waiterStatement the SET statement
+     * @param settingName the name of the setting the statement updates
      * @throws Exception if the test fails
      */
-    private void testWaitWithoutMonitorSet(String waiterStatement) throws Exception {
+    private void testWaitWithoutMonitorSet(String waiterStatement, String settingName)
+            throws Exception {
         deleteDb("metaLockInversion");
         ENTERED.set(new CountDownLatch(1));
         RELEASE.set(new CountDownLatch(1));
@@ -231,6 +240,19 @@ public class TestMetaLockInversion extends TestDb {
                 // the embedded configurations only
                 return;
             }
+            // a setting that the configuration itself carries in the
+            // connection URL already exists here (the Engine applies URL
+            // settings with a SET command at connection open); its update
+            // does not wait for the metadata lock at all
+            boolean settingExists;
+            try (PreparedStatement ps = keeper.prepareStatement(
+                    "SELECT SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
+                            + "WHERE SETTING_NAME=?")) {
+                ps.setString(1, settingName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    settingExists = rs.next();
+                }
+            }
             try (Statement stat = keeper.createStatement()) {
                 stat.execute("CREATE TABLE T(V INT)");
                 stat.execute("INSERT INTO T(V) VALUES 1");
@@ -252,13 +274,18 @@ public class TestMetaLockInversion extends TestDb {
                 assertTrue("the paused statement did not reach the metadata-locked window",
                         ENTERED.get().await(120, TimeUnit.SECONDS));
                 waiterThread.start();
-                // The metadata lock is held, so the waiter cannot complete
-                // before it is released; this only confirms that it has
-                // entered its wait.
-                waiterThread.join(5_000);
-                assertTrue("the waiter statement completed while the metadata lock was still "
-                        + "held; holder=" + holderResult.get() + " waiter=" + waiterResult.get(),
-                        waiterThread.isAlive());
+                if (!settingExists) {
+                    // Only a SET of a setting that does not exist yet waits
+                    // for the metadata lock (it reaches addDatabaseObject());
+                    // the metadata lock is held, so the waiter cannot complete
+                    // before it is released; this only confirms that it has
+                    // entered its wait. An update of an existing setting runs
+                    // updateMeta() and must not wait at all.
+                    waiterThread.join(5_000);
+                    assertTrue("the waiter statement completed while the metadata lock was "
+                            + "still held; holder=" + holderResult.get() + " waiter="
+                            + waiterResult.get(), waiterThread.isAlive());
+                }
                 RELEASE.get().countDown();
                 holder.join(130_000);
                 waiterThread.join(130_000);

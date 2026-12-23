@@ -6,6 +6,7 @@
 package org.h2.test.db;
 
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +77,7 @@ public class TestMetaLockInversion extends TestDb {
         testWaitWithoutMonitorSet("SET WRITE_DELAY 1000");
         testWaitWithoutMonitorSet("SET MAX_MEMORY_UNDO 50000");
         testWaitWithoutMonitorSet("SET CLUSTER 'A'");
+        testUrlSettingOpenDuringDdl();
         deleteDb("metaLockInversion");
     }
 
@@ -263,6 +265,67 @@ public class TestMetaLockInversion extends TestDb {
                 assertEquals("holder", "OK", holderResult.get());
                 assertEquals("waiter", "OK", waiterResult.get());
             }
+        } finally {
+            ENTERED.set(new CountDownLatch(1));
+            RELEASE.set(new CountDownLatch(1));
+        }
+    }
+
+    /**
+     * While a statement is paused inside its metadata-locked window, a new
+     * connection whose URL carries a persistent setting must still open: the
+     * Engine applies such a setting with a SET command at connection open,
+     * and for an existing setting that SET only updates the metadata row,
+     * which does not wait for the metadata lock. (The first connection with
+     * that URL creates the setting and waits for the metadata lock like any
+     * DDL, which is why it is opened before the paused statement below.)
+     *
+     * @throws Exception if the test fails
+     */
+    private void testUrlSettingOpenDuringDdl() throws Exception {
+        deleteDb("metaLockInversion");
+        ENTERED.set(new CountDownLatch(1));
+        RELEASE.set(new CountDownLatch(1));
+        AtomicReference<String> holderResult = new AtomicReference<>();
+        AtomicReference<String> openResult = new AtomicReference<>();
+        try (Connection keeper = getConnection("metaLockInversion")) {
+            try (Statement stat = keeper.createStatement()) {
+                stat.execute("CREATE TABLE T(V INT)");
+                stat.execute("INSERT INTO T(V) VALUES 1");
+                stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
+            }
+            String url = keeper.getMetaData().getURL() + ";TRACE_MAX_FILE_SIZE=8";
+            // the first connection with this URL creates the setting
+            try (Connection withSetting = DriverManager.getConnection(url, getUser(),
+                    getPassword())) {
+                try (Statement stat2 = withSetting.createStatement()) {
+                    stat2.execute("CREATE TABLE T2(V INT)");
+                    stat2.execute("DROP TABLE T2");
+                }
+            }
+            Thread holder = new Thread(() -> runStatement(
+                    "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));
+            holder.start();
+            assertTrue("the paused statement did not reach the metadata-locked window",
+                    ENTERED.get().await(120, TimeUnit.SECONDS));
+            Thread opener = new Thread(() -> {
+                try (Connection c = DriverManager.getConnection(url, getUser(),
+                        getPassword())) {
+                    openResult.set("OK");
+                } catch (Throwable t) {
+                    openResult.set(t.toString());
+                }
+            });
+            opener.start();
+            opener.join(10_000);
+            assertTrue("the connection with a URL setting did not open while the metadata "
+                    + "lock was held: " + openResult.get(),
+                    opener.isAlive() || "OK".equals(openResult.get()));
+            RELEASE.get().countDown();
+            holder.join(130_000);
+            opener.join(130_000);
+            assertEquals("holder", "OK", holderResult.get());
+            assertEquals("open", "OK", openResult.get());
         } finally {
             ENTERED.set(new CountDownLatch(1));
             RELEASE.set(new CountDownLatch(1));

@@ -321,7 +321,10 @@ public class TestMetaLockInversion extends TestDb {
                 stat.execute("INSERT INTO T(V) VALUES 1");
                 stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
             }
-            String url = keeper.getMetaData().getURL() + ";TRACE_MAX_FILE_SIZE=8";
+            // the URL is rebuilt the same way TestDb.getURL() builds it (its
+            // metadata getURL() does not return the CIPHER option, so a
+            // metadata-derived URL cannot open an encrypted database)
+            String url = getURL("metaLockInversion", true) + ";TRACE_MAX_FILE_SIZE=8";
             // the first connection with this URL creates the setting
             try (Connection withSetting = DriverManager.getConnection(url, getUser(),
                     getPassword())) {

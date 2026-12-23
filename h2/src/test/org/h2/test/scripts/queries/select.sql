@@ -734,6 +734,19 @@ EXPLAIN SELECT * FROM TEST ORDER BY V FOR UPDATE;
 DROP TABLE TEST;
 > ok
 
+CREATE TABLE TEST(ID INT PRIMARY KEY, AMOUNT INT) AS VALUES (1, 10), (2, 20);
+> ok
+
+SELECT ID, AMOUNT AS A, COUNT(*) AS N FROM TEST GROUP BY ID, AMOUNT HAVING A > 0 ORDER BY ID;
+> ID A  N
+> -- -- -
+> 1  10 1
+> 2  20 1
+> rows (ordered): 2
+
+DROP TABLE TEST;
+> ok
+
 -- The next tests should be at the of this file
 
 SET MAX_MEMORY_ROWS = 1;

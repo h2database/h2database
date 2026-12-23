@@ -11,6 +11,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.h2.engine.SessionLocal;
+import org.h2.jdbc.JdbcConnection;
 import org.h2.test.TestBase;
 import org.h2.test.TestDb;
 
@@ -21,20 +23,17 @@ import org.h2.test.TestDb;
  * While a statement that holds the metadata lock is paused inside its
  * metadata-locked window (the check of ALTER TABLE ... ADD CONSTRAINT is
  * validated against existing rows there, so the check expression can block),
- * another session issuing CREATE SCHEMA or CREATE ROLE must simply wait for
- * the metadata lock. The same applies to a session that drops an object of
- * its own local temporary table: the removal of session-local temporary
- * objects waits for the metadata lock (in the removal of the meta row). If the
- * waiter holds the database monitor during that wait, the lock orders invert:
- * the metadata lock holder needs the same monitor in addSchemaObject() before
- * it can release, and the waiter can only finish by failing with the lock
- * timeout 50200 "Timeout trying to lock table SYS".
  * another session issuing CREATE SCHEMA, CREATE ROLE, DROP ROLE, DROP USER,
- * DROP SCHEMA, ALTER TABLE ... ALTER COLUMN, or ALTER TABLE ... ADD COLUMN
- * must simply wait for the metadata lock. If the waiter holds the database
- * monitor during that wait (in removeDatabaseObject(), or in createTable()
- * which AlterTableAlterColumn reaches without holding the metadata lock), the
- * lock orders invert: the metadata lock holder needs the same monitor in
+ * DROP SCHEMA, ALTER TABLE ... ALTER COLUMN, ALTER TABLE ... ADD COLUMN, or a
+ * SET command that updates a persistent setting must simply wait for the
+ * metadata lock. The same applies to a session that drops an object of its
+ * own local temporary table: the removal of session-local temporary objects
+ * waits for the metadata lock (in the removal of the meta row). If the waiter
+ * holds the database monitor during that wait (in removeDatabaseObject(), in
+ * createTable() which AlterTableAlterColumn reaches without holding the
+ * metadata lock, in the SET blocks of Set.update() which reach
+ * addDatabaseObject(), or in the removal of session-local temporary objects),
+ * the lock orders invert: the metadata lock holder needs the same monitor in
  * addSchemaObject() before it can release, and the waiter can only finish by
  * failing with the lock timeout 50200 "Timeout trying to lock table SYS".
  */
@@ -73,6 +72,10 @@ public class TestMetaLockInversion extends TestDb {
                 "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
         testWaitWithoutMonitor("ALTER TABLE T2 ADD COLUMN X INT",
                 "CREATE TABLE T2(W INT)", "INSERT INTO T2(W) VALUES 1");
+        testWaitWithoutMonitorSet("SET DEFAULT_LOCK_TIMEOUT 5000");
+        testWaitWithoutMonitorSet("SET WRITE_DELAY 1000");
+        testWaitWithoutMonitorSet("SET MAX_MEMORY_UNDO 50000");
+        testWaitWithoutMonitorSet("SET CLUSTER 'A'");
         deleteDb("metaLockInversion");
     }
 
@@ -162,6 +165,82 @@ public class TestMetaLockInversion extends TestDb {
                     stat.execute("SET LOCK_TIMEOUT 60000");
                     stat.execute("CREATE LOCAL TEMPORARY TABLE T_INV_W(ID INT)");
                     stat.execute(setup);
+                }
+                Thread holder = new Thread(() -> runStatement(
+                        "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));
+                Thread waiterThread = new Thread(() -> runStatementOn(waiter, waiterStatement,
+                        waiterResult));
+                holder.start();
+                assertTrue("the paused statement did not reach the metadata-locked window",
+                        ENTERED.get().await(120, TimeUnit.SECONDS));
+                waiterThread.start();
+                // The metadata lock is held, so the waiter cannot complete
+                // before it is released; this only confirms that it has
+                // entered its wait.
+                waiterThread.join(5_000);
+                assertTrue("the waiter statement completed while the metadata lock was still "
+                        + "held; holder=" + holderResult.get() + " waiter=" + waiterResult.get(),
+                        waiterThread.isAlive());
+                RELEASE.get().countDown();
+                holder.join(130_000);
+                waiterThread.join(130_000);
+                assertEquals("holder", "OK", holderResult.get());
+                assertEquals("waiter", "OK", waiterResult.get());
+            }
+        } finally {
+            ENTERED.set(new CountDownLatch(1));
+            RELEASE.set(new CountDownLatch(1));
+        }
+    }
+
+    /**
+     * Same choreography as {@link #testWaitWithoutMonitor(String, String...)},
+     * but the waiter statement updates a persistent setting. Such statements
+     * update the setting row in the metadata under the monitor of the database
+     * object, so they must wait for the metadata lock before they take that
+     * monitor. SET CLUSTER performs its update with the system session, so the
+     * metadata lock is taken (and the lock timeout is raised) for the system
+     * session; that variant runs in the embedded configurations only.
+     *
+     * @param waiterStatement the SET statement
+     * @throws Exception if the test fails
+     */
+    private void testWaitWithoutMonitorSet(String waiterStatement) throws Exception {
+        deleteDb("metaLockInversion");
+        ENTERED.set(new CountDownLatch(1));
+        RELEASE.set(new CountDownLatch(1));
+        AtomicReference<String> holderResult = new AtomicReference<>();
+        AtomicReference<String> waiterResult = new AtomicReference<>();
+        try (Connection keeper = getConnection("metaLockInversion")) {
+            boolean clusterVariant = waiterStatement.startsWith("SET CLUSTER");
+            if (((JdbcConnection) keeper).getSession() instanceof SessionLocal) {
+                if (clusterVariant) {
+                    // SET CLUSTER waits for the metadata lock with the system
+                    // session; give the system session the same long lock
+                    // timeout as the waiter, otherwise its default timeout
+                    // would expire while the paused statement is parked
+                    ((SessionLocal) ((JdbcConnection) keeper).getSession()).getDatabase()
+                            .getSystemSession().setLockTimeout(60_000);
+                }
+            } else if (clusterVariant) {
+                // the system session of a server-side database cannot be
+                // reached from a remote client and its lock timeout cannot
+                // be raised from there, so the SET CLUSTER variant runs in
+                // the embedded configurations only
+                return;
+            }
+            try (Statement stat = keeper.createStatement()) {
+                stat.execute("CREATE TABLE T(V INT)");
+                stat.execute("INSERT INTO T(V) VALUES 1");
+                stat.execute("CREATE ALIAS GATE FOR 'org.h2.test.db.TestMetaLockInversion.gate'");
+            }
+            // the waiter connection is created while the metadata lock is
+            // still free
+            try (Connection waiter = getConnection("metaLockInversion")) {
+                try (Statement stat = waiter.createStatement()) {
+                    // the waiter must have time to enter and stay in its wait
+                    // until the test releases the paused statement
+                    stat.execute("SET LOCK_TIMEOUT 60000");
                 }
                 Thread holder = new Thread(() -> runStatement(
                         "ALTER TABLE T ADD CONSTRAINT CK_INV CHECK(GATE(V) = V)", holderResult));

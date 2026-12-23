@@ -91,6 +91,32 @@ class XTS {
         }
     }
 
+    /**
+     * Decrypt a range of complete AES blocks within a sector.
+     *
+     * @param id the (sector) id
+     * @param startBlock the first block within the sector
+     * @param blockCount the number of blocks
+     * @param data the data
+     * @param offset the offset of the sector data within the data array
+     */
+    void decryptBlocks(long id, int startBlock, int blockCount, byte[] data, int offset) {
+        byte[] tweak = initTweak(id);
+        for (int i = 0; i < startBlock; i++) {
+            updateTweak(tweak);
+        }
+        int pos = offset + startBlock * CIPHER_BLOCK_SIZE;
+        for (int i = 0; i < blockCount; i++) {
+            if (i > 0) {
+                updateTweak(tweak);
+            }
+            xorTweak(data, pos, tweak);
+            cipher.decrypt(data, pos, CIPHER_BLOCK_SIZE);
+            xorTweak(data, pos, tweak);
+            pos += CIPHER_BLOCK_SIZE;
+        }
+    }
+
     private byte[] initTweak(long id) {
         byte[] tweak = new byte[CIPHER_BLOCK_SIZE];
         for (int j = 0; j < CIPHER_BLOCK_SIZE; j++, id >>>= 8) {

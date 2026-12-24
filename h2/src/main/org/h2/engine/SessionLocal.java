@@ -159,6 +159,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private Value lastIdentity = ValueNull.INSTANCE;
 
     private HashMap<String, Savepoint> savepoints;
+    private int savepointSequence;
     private HashMap<String, Table> localTempTables;
     private HashMap<String, Index> localTempTableIndexes;
     private HashMap<String, Constraint> localTempTableConstraints;
@@ -883,7 +884,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      * @param savepoint the savepoint to which should be rolled back
      */
     public void rollbackTo(Savepoint savepoint) {
-        int index = savepoint == null ? 0 : savepoint.logIndex;
+        int index = savepoint == null ? 0 : savepoint.sequence;
         Transaction tx = transaction;
         if (tx != null) {
             markUsedTablesAsUpdated();
@@ -899,7 +900,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             String[] names = savepoints.keySet().toArray(new String[0]);
             for (String name : names) {
                 Savepoint sp = savepoints.get(name);
-                int savepointIndex = sp.logIndex;
+                int savepointIndex = sp.sequence;
                 if (savepointIndex > index) {
                     savepoints.remove(name);
                 }
@@ -927,6 +928,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     public Savepoint setSavepoint() {
         Savepoint sp = new Savepoint();
+        sp.sequence = ++savepointSequence;
         sp.transactionSavepoint = getStatementSavepoint();
         return sp;
     }
@@ -1941,9 +1943,10 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public static class Savepoint {
 
         /**
-         * The undo log index.
+         * The creation sequence within the session. Rolling back to a
+         * savepoint invalidates named savepoints created after it.
          */
-        int logIndex;
+        int sequence;
 
         /**
          * The transaction savepoint id.

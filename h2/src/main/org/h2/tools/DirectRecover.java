@@ -16,6 +16,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -229,7 +230,7 @@ public class DirectRecover extends Recover {
                 debugMode = true;
                 showProgress = false; // Disable progress bar when debugging
             } else if ("-compress".equals(arg)) {
-                String compressArg = args[++i].toUpperCase();
+                String compressArg = args[++i].toUpperCase(Locale.ROOT);
                 try {
                     compressionType = CompressionType.valueOf(compressArg);
                 } catch (IllegalArgumentException e) {

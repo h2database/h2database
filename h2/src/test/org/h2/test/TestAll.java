@@ -47,6 +47,8 @@ import org.h2.test.db.TestCompatibilityOracle;
 import org.h2.test.db.TestCompatibilitySQLServer;
 import org.h2.test.db.TestCompoundIndexParamSearch;
 import org.h2.test.db.TestCompoundIndexSearch;
+import org.h2.test.db.TestCreateIfNotExistsRace;
+import org.h2.test.db.TestCreateSchema;
 import org.h2.test.db.TestCsv;
 import org.h2.test.db.TestDateStorage;
 import org.h2.test.db.TestDeadlock;
@@ -67,6 +69,7 @@ import org.h2.test.db.TestLob;
 import org.h2.test.db.TestMaterializedView;
 import org.h2.test.db.TestMemoryUsage;
 import org.h2.test.db.TestMergeUsing;
+import org.h2.test.db.TestMetaLockInversion;
 import org.h2.test.db.TestMultiConn;
 import org.h2.test.db.TestMultiDimension;
 import org.h2.test.db.TestMultiThread;
@@ -804,6 +807,8 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestCompatibility());
             addTest(new TestCompatibilityOracle());
             addTest(new TestCompatibilitySQLServer());
+            addTest(new TestCreateSchema());
+            addTest(new TestCreateIfNotExistsRace());
             addTest(new TestCsv());
             addTest(new TestDeadlock());
             if (vmlens) {
@@ -826,6 +831,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestLob());
             addTest(new TestMaterializedView());
             addTest(new TestMergeUsing());
+            addTest(new TestMetaLockInversion());
             addTest(new TestMultiConn());
             addTest(new TestMultiDimension());
             addTest(new TestMultiThreadedKernel());

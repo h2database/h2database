@@ -59,7 +59,6 @@ import org.h2.value.Value;
 import org.h2.value.ValueArray;
 import org.h2.value.ValueBoolean;
 import org.h2.value.ValueBigint;
-import org.h2.value.ValueBoolean;
 import org.h2.value.ValueDate;
 import org.h2.value.ValueDecfloat;
 import org.h2.value.ValueDouble;
@@ -304,6 +303,12 @@ public final class PgServerThread implements Runnable {
                         this.userName = value;
                         break;
                     case "database":
+                        if (value.indexOf(';') >= 0) {
+                            // the name is appended to the JDBC URL prefix, so a
+                            // ';' would turn the rest of it into connection
+                            // settings of this client's choosing
+                            throw DbException.get(ErrorCode.INVALID_VALUE_2, value, "database");
+                        }
                         this.databaseName = server.checkKeyAndGetDatabaseName(value);
                         break;
                     case "client_encoding":
@@ -1048,7 +1053,7 @@ public final class PgServerThread implements Runnable {
                 readFully(d);
                 value = readArrayBinary(new DataInputStream(new ByteArrayInputStream(d)), paramLen);
                 break;
-            }    
+            }
             case PgServer.PG_TYPE_BOOL:
                 checkParamLength(1, paramLen);
                 value = ValueBoolean.get(readByte() != 0);

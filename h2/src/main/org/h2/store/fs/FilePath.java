@@ -216,6 +216,20 @@ public abstract class FilePath {
     }
 
     /**
+     * Fix the file name, replacing backslash with slash.
+     *
+     * @param f the file name
+     * @return the corrected file name
+     */
+    public static String correctFileName(String f) {
+        f = f.replace('\\', '/');
+        if (f.startsWith("/")) {
+            f = f.substring(1);
+        }
+        return f;
+    }
+
+    /**
      * Create an output stream to write into the file.
      *
      * @param append if true, the file will grow, if false, the file will be

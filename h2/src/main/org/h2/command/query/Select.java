@@ -1730,6 +1730,12 @@ public class Select extends Query {
         }
         comp = comp.optimize(session);
         if (isWindowQuery) {
+            if (qualifyIndex >= 0) {
+                // the original QUALIFY condition was moved into expressions
+                // during prepare(), restore it before combining with the
+                // pushed condition
+                qualify = expressions.get(qualifyIndex);
+            }
             qualify = addGlobalCondition(qualify, comp);
         } else if (isGroupQuery) {
             for (int i = 0; groupIndex != null && i < groupIndex.length; i++) {

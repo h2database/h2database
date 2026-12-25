@@ -327,18 +327,18 @@ public class TestIndex extends TestDb {
         stat.execute("create table test(id int primary key, name varchar)");
         testErrorMessage("PRIMARY", "KEY", " ON PUBLIC.TEST(ID)");
         stat.execute("create table test(id int, name varchar primary key)");
-        testErrorMessage("PRIMARY_KEY_2 ON PUBLIC.TEST(NAME)");
+        testErrorMessage("CONSTRAINT_2 PRIMARY KEY ON PUBLIC.TEST(NAME)");
         stat.execute("create table test(id int, name varchar, primary key(id, name))");
-        testErrorMessage("PRIMARY_KEY_2 ON PUBLIC.TEST(ID, NAME)");
+        testErrorMessage("CONSTRAINT_2 PRIMARY KEY ON PUBLIC.TEST(ID, NAME)");
         stat.execute("create table test(id int, name varchar, primary key(name, id))");
-        testErrorMessage("PRIMARY_KEY_2 ON PUBLIC.TEST(NAME, ID)");
+        testErrorMessage("CONSTRAINT_2 PRIMARY KEY ON PUBLIC.TEST(NAME, ID)");
         stat.execute("create table test(id int, name int primary key)");
         testErrorMessage("PRIMARY", "KEY", " ON PUBLIC.TEST(NAME)");
         stat.execute("create table test(id int, name int, unique(name))");
-        testErrorMessage("CONSTRAINT_2 INDEX PUBLIC.CONSTRAINT_INDEX_2 ON PUBLIC.TEST(NAME NULLS FIRST)");
+        testErrorMessage("CONSTRAINT_2 UNIQUE ON PUBLIC.TEST(NAME NULLS FIRST)");
         stat.execute("create table test(id int, name int, " +
                 "constraint abc unique(name, id))");
-        testErrorMessage("ABC INDEX PUBLIC.ABC_INDEX_2 ON PUBLIC.TEST(NAME NULLS FIRST, ID NULLS FIRST)");
+        testErrorMessage("ABC UNIQUE ON PUBLIC.TEST(NAME NULLS FIRST, ID NULLS FIRST)");
     }
 
     private void testErrorMessage(String... expected) throws SQLException {

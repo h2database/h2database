@@ -445,7 +445,8 @@ public class TestRights extends TestDb {
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
                         "create view lows.v as select csvwrite('" + fileName + "', 'select 1') w");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
-                        "create view lows.v as select * from link_schema('X', '', 'jdbc:h2:mem:', 'sa', 'sa', 'PUBLIC')");
+                        "create view lows.v as select * " +
+                        "from link_schema('X', '', 'jdbc:h2:mem:', 'sa', 'sa', 'PUBLIC')");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
                         "create table lows.t(id int, s varchar default db_object_sql('USER', 'SA'))");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,

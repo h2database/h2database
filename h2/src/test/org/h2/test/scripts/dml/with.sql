@@ -479,3 +479,48 @@ a
 
 DROP TABLE TEST;
 > ok
+
+-- A recursive UNION must reach a fixed point and eliminate duplicate
+-- rows instead of looping forever (issue #4173)
+
+CREATE TABLE MUTATIONS(ID INT, OLD VARCHAR(1), NEW VARCHAR(1));
+> ok
+
+INSERT INTO MUTATIONS VALUES (1, 'A', 'B'), (2, 'B', 'C'), (3, 'B', 'B'), (4, 'A', 'A'), (5, 'C', 'B'), (6, 'C', 'C'), (7, 'A', 'B'), (8, 'D', 'E');
+> update count: 8
+
+WITH RECURSIVE MUT(ID, O, N) AS (SELECT ID, OLD, NEW FROM MUTATIONS), PERM(X, Y) AS (SELECT N, O FROM MUT UNION SELECT O, N FROM MUT), RELATED(VAL) AS (SELECT 'A' UNION SELECT X FROM RELATED JOIN PERM ON Y = VAL) SELECT VAL FROM RELATED ORDER BY 1;
+> VAL
+> ---
+> A
+> B
+> C
+> rows (ordered): 3
+
+WITH RECURSIVE R(V) AS (SELECT 1 UNION SELECT V FROM R) SELECT COUNT(*) FROM R;
+> COUNT(*)
+> --------
+> 1
+> rows: 1
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 2
+> 3
+> rows (ordered): 3
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 1
+> 2
+> 2
+> 3
+> 3
+> rows (ordered): 6
+
+DROP TABLE MUTATIONS;
+> ok

@@ -14,7 +14,7 @@ import org.h2.value.Value;
 import org.h2.value.ValueDouble;
 
 /**
- * A math function with two arguments and DOUBLE PRECISION result.
+ * A math function with two arguments and approximate numeric result.
  */
 public final class MathFunction2 extends Function2 {
 
@@ -78,16 +78,17 @@ public final class MathFunction2 extends Function2 {
         default:
             throw DbException.getInternalError("function=" + function);
         }
-        return ValueDouble.get(d1);
+        return ValueDouble.get(d1).convertTo(type);
     }
 
     @Override
     public Expression optimize(SessionLocal session) {
         left = left.optimize(session);
         right = right.optimize(session);
-        type = TypeInfo.TYPE_DOUBLE;
+        type = left.getType().getValueType() == Value.DECFLOAT || right.getType().getValueType() == Value.DECFLOAT
+                ? TypeInfo.TYPE_DOUBLE.toDecfloatType() : TypeInfo.TYPE_DOUBLE;
         if (left.isConstant() && right.isConstant()) {
-            return TypedValueExpression.getTypedIfNull(getValue(session), type);
+            return TypedValueExpression.get(getValue(session), type);
         }
         return this;
     }

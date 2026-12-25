@@ -106,6 +106,7 @@ public class TestFunctions extends TestDb implements AggregateFunction {
             SessionLocal session = (SessionLocal) conn.getSession();
             testToDate(session);
             testToDateException(session);
+            testShortMonthsInEnglishLocales(session);
             conn.close();
         }
         testVersion();
@@ -124,6 +125,7 @@ public class TestFunctions extends TestDb implements AggregateFunction {
         testDeterministic();
         testTransactionId();
         testPrecision();
+        testDecfloatMathFunctions();
         testVarArgs();
         testAggregate();
         testAggregateType();
@@ -144,6 +146,57 @@ public class TestFunctions extends TestDb implements AggregateFunction {
         testSignal();
 
         deleteDb("functions");
+    }
+
+    private void testDecfloatMathFunctions() throws SQLException {
+        String[] functions = {
+                "SIN(V)", "COS(V)", "TAN(V)", "COT(V)", "SINH(V)", "COSH(V)", "TANH(V)",
+                "ASIN(V)", "ACOS(V)", "ATAN(V)", "LOG10(V)", "LN(V)", "EXP(V)", "SQRT(V)",
+                "DEGREES(V)", "RADIANS(V)", "ATAN2(V, 0.5)", "ATAN2(0.5, V)", "ATAN2(V, V)",
+                "LOG(V, 0.5)", "LOG(0.5, V)", "LOG(V, V)",
+                "POWER(V, 0.5)", "POWER(0.5, V)", "POWER(V, V)"
+        };
+        try (Connection conn = getConnection("functions"); Statement stat = conn.createStatement()) {
+            for (String dataType : new String[] { "DECFLOAT(34)", "NUMERIC(10, 2)", "REAL", "DOUBLE PRECISION" }) {
+                boolean decfloat = dataType.startsWith("DECFLOAT");
+                stat.execute("CREATE TABLE TEST_MATH(V " + dataType + ')');
+                for (String value : new String[] { "0.5", "NULL" }) {
+                    stat.execute("DELETE FROM TEST_MATH");
+                    stat.execute("INSERT INTO TEST_MATH VALUES (" + value + ')');
+                    String constant = "CAST(" + value + " AS " + dataType + ')';
+                    for (String function : functions) {
+                        for (String argument : new String[] { constant, "V" }) {
+                            String sql = "SELECT " + function.replace("V", argument) + ", "
+                                    + function.replace("V", "CAST(" + value + " AS DOUBLE PRECISION)")
+                                    + (argument.equals("V") ? " FROM TEST_MATH" : "");
+                            try (ResultSet rs = stat.executeQuery(sql)) {
+                                ResultSetMetaData meta = rs.getMetaData();
+                                assertEquals(decfloat ? "DECFLOAT" : "DOUBLE PRECISION", meta.getColumnTypeName(1));
+                                assertEquals(decfloat ? 17 : 53, meta.getPrecision(1));
+                                assertTrue(rs.next());
+                                if (value.equals("NULL")) {
+                                    assertNull(rs.getObject(1));
+                                } else {
+                                    assertEquals(rs.getDouble(2), rs.getDouble(1));
+                                }
+                                assertFalse(rs.next());
+                            }
+                        }
+                    }
+                }
+                stat.execute("DROP TABLE TEST_MATH");
+            }
+            try (ResultSet rs = stat.executeQuery("SELECT SQRT(CAST(-1 AS DECFLOAT)), "
+                    + "EXP(CAST('Infinity' AS DECFLOAT)), EXP(CAST('-Infinity' AS DECFLOAT)), "
+                    + "SIN(CAST('NaN' AS DECFLOAT)), POWER(CAST(0 AS DECFLOAT), -1)")) {
+                assertTrue(rs.next());
+                assertEquals("NaN", rs.getString(1));
+                assertEquals("Infinity", rs.getString(2));
+                assertEquals("0", rs.getString(3));
+                assertEquals("NaN", rs.getString(4));
+                assertEquals("Infinity", rs.getString(5));
+            }
+        }
     }
 
     private void testVersion() throws SQLException {
@@ -1222,6 +1275,27 @@ public class TestFunctions extends TestDb implements AggregateFunction {
                 () -> ToDateParser.toDate(session, "1979-ThisWillFail-12", "YYYY-MM-DD"));
         assertThrows(ErrorCode.INVALID_TO_DATE_FORMAT, //
                 () -> ToDateParser.toDate(session, "1-DEC-0000", "DD-MON-RRRR"));
+    }
+
+    private void testShortMonthsInEnglishLocales(SessionLocal session) {
+        Locale old = Locale.getDefault();
+        try {
+            for (String tag : new String[] { "en-GB", "en-AU" }) {
+                Locale.setDefault(Locale.forLanguageTag(tag));
+                ToCharFunction.clearNames();
+                assertEquals(ValueTimestamp.parse("2021-09-27", null),
+                        ToDateParser.toDate(session, "27-SEP-21", "DD-MON-RR"));
+                assertEquals(ValueTimestamp.parse("2021-06-15", null),
+                        ToDateParser.toDate(session, "15-JUN-2021", "DD-MON-YYYY"));
+                assertEquals("27-SEP-2021", ToCharFunction.toCharDateTime(session,
+                        ValueTimestamp.parse("2021-09-27", null), "DD-MON-YYYY", null));
+                assertEquals("15-Jun-2021", ToCharFunction.toCharDateTime(session,
+                        ValueTimestamp.parse("2021-06-15", null), "DD-Mon-YYYY", null));
+            }
+        } finally {
+            Locale.setDefault(old);
+            ToCharFunction.clearNames();
+        }
     }
 
     private void testToDate(SessionLocal session) {

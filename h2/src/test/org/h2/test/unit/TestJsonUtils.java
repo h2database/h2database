@@ -290,6 +290,9 @@ public class TestJsonUtils extends TestBase {
     }
 
     private void testUtfError() {
+        // Continuation bytes are not leading bytes
+        testUtfError(new byte[] { '"', (byte) 0x82, (byte) 0x80, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xbf, (byte) 0xbf, '"' });
         // 2 bytes
         testUtfError(new byte[] { '"', (byte) 0xc2, (byte) 0xc0, '"' });
         testUtfError(new byte[] { '"', (byte) 0xc1, (byte) 0xbf, '"' });
@@ -299,6 +302,11 @@ public class TestJsonUtils extends TestBase {
         testUtfError(new byte[] { '"', (byte) 0xe1, (byte) 0x80, (byte) 0xc0, '"' });
         testUtfError(new byte[] { '"', (byte) 0xe0, (byte) 0x9f, (byte) 0xbf, '"' });
         testUtfError(new byte[] { '"', (byte) 0xe1, (byte) 0x80 });
+        // Surrogates are not encodable in UTF-8, alone or as a CESU-8 pair
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xa0, (byte) 0x80, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xbf, (byte) 0xbf, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xa0, (byte) 0xbd, (byte) 0xed, (byte) 0xb8, (byte) 0x80,
+                '"' });
         // 4 bytes
         testUtfError(new byte[] { '"', (byte) 0xf1, (byte) 0xc0, (byte) 0x80, (byte) 0x80, '"' });
         testUtfError(new byte[] { '"', (byte) 0xf1, (byte) 0x80, (byte) 0xc0, (byte) 0x80, '"' });

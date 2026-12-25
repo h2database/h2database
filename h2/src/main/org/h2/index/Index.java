@@ -552,21 +552,30 @@ public abstract class Index extends SchemaObject {
 
     /**
      * Create a duplicate key exception with a message that contains the index
-     * name.
+     * name, or the name of the unique constraint that uses this index.
      *
      * @param key the key values
      * @return the exception
      */
     protected DbException getDuplicateKeyException(String key) {
         StringBuilder builder = new StringBuilder(128);
-        for (Constraint constraint : table.getConstraints()) {
-            if (constraint.usesIndex(this) && constraint.getConstraintType().isUnique()) {
-                constraint.getSQL(builder, TRACE_SQL_FLAGS).append(" INDEX ");
+        Constraint constraint = null;
+        for (Constraint c : table.getConstraints()) {
+            if (c.usesIndex(this) && c.getConstraintType().isUnique()) {
+                constraint = c;
                 break;
             }
         }
-        getSQL(builder, TRACE_SQL_FLAGS).append(" ON ");
-        table.getSQL(builder, TRACE_SQL_FLAGS);
+        if (constraint != null) {
+            // Describe the unique constraint instead of its underlying index,
+            // like the primary key violations do.
+            constraint.getSQL(builder, TRACE_SQL_FLAGS).append(' ');
+            table.getSQL(builder.append(constraint.getConstraintType().getSqlName()).append(" ON "),
+                    TRACE_SQL_FLAGS);
+        } else {
+            getSQL(builder, TRACE_SQL_FLAGS).append(" ON ");
+            table.getSQL(builder, TRACE_SQL_FLAGS);
+        }
         getColumnListSQL(builder, TRACE_SQL_FLAGS);
         if (key != null) {
             builder.append(" VALUES ").append(key);

@@ -164,6 +164,7 @@ public class SelectUnion extends Query {
         case INTERSECT:
             left.setDistinctIfPossible();
             right.setDistinctIfPossible();
+            result.setDistinct();
             break;
         default:
             throw DbException.getInternalError("type=" + unionType);

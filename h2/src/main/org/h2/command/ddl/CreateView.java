@@ -78,6 +78,13 @@ public class CreateView extends SchemaOwnerCommand {
     @Override
     long update(Schema schema) {
         Database db = getDatabase();
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE VIEW waits before its
+        // own check instead of winning between this check and the insert.
+        // Otherwise a view created in between would cause the internal error
+        // "object already exists" instead of the no-op that IF NOT EXISTS
+        // promises.
+        db.lockMeta(session);
         TableView view = null;
         Table old = schema.findTableOrView(session, viewName);
         if (old != null) {

@@ -121,12 +121,12 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         table.checkSupportAlter();
         table.lock(session, Table.EXCLUSIVE_LOCK);
         if (newColumn != null) {
-            checkDefaultReferencesTable(table, newColumn.getDefaultExpression());
+            checkDefaultReferencesTable(table, newColumn.getDefaultExpression(), false);
             checkClustering(newColumn);
         }
         if (columnsToAdd != null) {
             for (Column column : columnsToAdd) {
-                checkDefaultReferencesTable(table, column.getDefaultExpression());
+                checkDefaultReferencesTable(table, column.getDefaultExpression(), false);
                 checkClustering(column);
             }
         }
@@ -163,7 +163,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 if (oldColumn.isGenerated()) {
                     break;
                 }
-                checkDefaultReferencesTable(table, defaultExpression);
+                checkDefaultReferencesTable(table, defaultExpression, true);
                 oldColumn.setDefaultExpression(session, defaultExpression);
             } else {
                 if (type == CommandInterface.ALTER_TABLE_ALTER_COLUMN_DROP_EXPRESSION != oldColumn.isGenerated()) {
@@ -195,7 +195,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 if (oldColumn.isIdentity() || oldColumn.isGenerated()) {
                     break;
                 }
-                checkDefaultReferencesTable(table, defaultExpression);
+                checkDefaultReferencesTable(table, defaultExpression, true);
                 oldColumn.setOnUpdateExpression(session, defaultExpression);
             } else {
                 oldColumn.setOnUpdateExpression(session, null);
@@ -287,7 +287,15 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         return 0;
     }
 
-    private static void checkDefaultReferencesTable(Table table, Expression defaultExpression) {
+    /**
+     * Check the objects a default or ON UPDATE expression depends on.
+     *
+     * @param table the table
+     * @param defaultExpression the expression, or {@code null}
+     * @param inPlace whether the table keeps its id, so that it must not
+     *            depend on a table with a higher id
+     */
+    private static void checkDefaultReferencesTable(Table table, Expression defaultExpression, boolean inPlace) {
         if (defaultExpression == null) {
             return;
         }
@@ -297,6 +305,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         defaultExpression.isEverything(visitor);
         if (dependencies.contains(table)) {
             throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, defaultExpression.getTraceSQL());
+        }
+        if (inPlace) {
+            CreateTable.checkNoDependencyOnHigherId(table, dependencies);
         }
     }
 
@@ -335,6 +346,23 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         if (table.isTemporary()) {
             throw DbException.getUnsupportedException("TEMP TABLE");
         }
+        // The nested statements below commit the transaction of this session,
+        // and each such commit releases the locks of the session, including
+        // the exclusive lock on the source table taken in update(). Writers
+        // could then commit changes to the old table while it is being copied,
+        // and the DROP TABLE below would discard those changes. Keep the
+        // exclusive lock until all nested statements are done.
+        boolean locked = session.keepTableLock(table);
+        try {
+            copyData0(table, sequences, createConstraints);
+        } finally {
+            if (locked) {
+                session.restoreTableLock(table);
+            }
+        }
+    }
+
+    private void copyData0(Table table, ArrayList<Sequence> sequences, boolean createConstraints) {
         Database db = getDatabase();
         String baseName = table.getName();
         String tempName = db.getTempTableName(baseName, session);

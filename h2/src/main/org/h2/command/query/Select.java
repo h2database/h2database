@@ -953,7 +953,12 @@ public class Select extends Query {
                     exceptTableColumns = w.mapExceptColumns();
                 }
                 for (TableFilter filter : filters) {
-                    i = expandColumnList(filter, i, false, exceptTableColumns);
+                    // A derived column name of a member of a parenthesized
+                    // joined table with a correlation name cannot be
+                    // schema-qualified, because such references are not
+                    // re-parsed with a schema qualifier.
+                    i = expandColumnList(filter, i, false, exceptTableColumns,
+                            filter.hasDerivedColumnList() ? null : filter.getSchemaName());
                 }
             } else {
                 Database db = getDatabase();
@@ -962,10 +967,6 @@ public class Select extends Query {
                 for (TableFilter f : filters) {
                     if (db.equalsIdentifiers(tableAlias, f.getTableAlias())) {
                         if (schemaName == null || db.equalsIdentifiers(schemaName, f.getSchemaName())) {
-                            if (hasExceptColumns) {
-                                w.mapColumns(f, 1, Expression.MAP_INITIAL);
-                                exceptTableColumns = w.mapExceptColumns();
-                            }
                             filter = f;
                             break;
                         }
@@ -974,10 +975,6 @@ public class Select extends Query {
                 if (filter == null) {
                     for (TableFilter f : filters) {
                         if (f.isSynonymTarget(db, schemaName, tableAlias)) {
-                            if (hasExceptColumns) {
-                                w.mapColumns(f, 1, Expression.MAP_INITIAL);
-                                exceptTableColumns = w.mapExceptColumns();
-                            }
                             filter = f;
                             break;
                         }
@@ -986,14 +983,42 @@ public class Select extends Query {
                 if (filter == null) {
                     throw DbException.get(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, tableAlias);
                 }
-                i = expandColumnList(filter, i, true, exceptTableColumns);
+                TableFilter[] joinedTableFilters = filter.getJoinedTableFilters();
+                if (joinedTableFilters == null) {
+                    if (hasExceptColumns) {
+                        w.mapColumns(filter, 1, Expression.MAP_INITIAL);
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    i = expandColumnList(filter, i, true, exceptTableColumns);
+                } else {
+                    // A qualified wildcard of a parenthesized joined table
+                    // with a correlation name is expanded across all filters
+                    // of the joined table.
+                    if (hasExceptColumns) {
+                        for (TableFilter f : joinedTableFilters) {
+                            w.mapColumns(f, 1, Expression.MAP_INITIAL);
+                        }
+                        exceptTableColumns = w.mapExceptColumns();
+                    }
+                    for (TableFilter f : joinedTableFilters) {
+                        // A derived column name of a member cannot be
+                        // schema-qualified, because such references are not
+                        // re-parsed with a schema qualifier.
+                        i = expandColumnList(f, i, false, exceptTableColumns,
+                                f.hasDerivedColumnList() ? null : f.getSchemaName());
+                    }
+                }
             }
         }
     }
 
     private int expandColumnList(TableFilter filter, int index, boolean forAlias,
             HashMap<Column, ExpressionColumn> except) {
-        String schema = filter.getSchemaName();
+        return expandColumnList(filter, index, forAlias, except, filter.getSchemaName());
+    }
+
+    private int expandColumnList(TableFilter filter, int index, boolean forAlias,
+            HashMap<Column, ExpressionColumn> except, String schema) {
         String alias = filter.getTableAlias();
         if (forAlias) {
             for (Column c : filter.getTable().getColumns()) {
@@ -1705,6 +1730,12 @@ public class Select extends Query {
         }
         comp = comp.optimize(session);
         if (isWindowQuery) {
+            if (qualifyIndex >= 0) {
+                // the original QUALIFY condition was moved into expressions
+                // during prepare(), restore it before combining with the
+                // pushed condition
+                qualify = expressions.get(qualifyIndex);
+            }
             qualify = addGlobalCondition(qualify, comp);
         } else if (isGroupQuery) {
             for (int i = 0; groupIndex != null && i < groupIndex.length; i++) {

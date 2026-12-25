@@ -66,7 +66,6 @@ public class CreateMaterializedView extends SchemaOwnerCommand {
     long update(Schema schema) {
         final Database db = getDatabase();
         final Table old = schema.findTableOrView(session, viewName);
-        MaterializedView view = null;
         if (old != null) {
             if (ifNotExists) {
                 return 0;
@@ -74,31 +73,34 @@ public class CreateMaterializedView extends SchemaOwnerCommand {
             if (!orReplace || TableType.MATERIALIZED_VIEW != old.getTableType()) {
                 throw DbException.get(ErrorCode.VIEW_ALREADY_EXISTS_1, viewName);
             }
-            view = (MaterializedView) old;
+            // The view is re-created, because the replacing query may
+            // produce different columns. Remove the old view together with
+            // its underlying table the same way the DROP command does; DDL
+            // is transactional, so if one of the commands below fails, the
+            // old definition is kept. The registration of the old view in
+            // the tables of its old query is removed first, otherwise the
+            // tables that only the replaced definition used keep a
+            // dependency on the removed view.
+            MaterializedView oldView = (MaterializedView) old;
+            for (Table table : oldView.getSelect().getTables()) {
+                table.removeDependentMaterializedView(oldView);
+            }
+            db.removeSchemaObject(session, old);
         }
         final int id = getObjectId();
         // Re-use the CREATE TABLE functionality to avoid duplicating a bunch of logic.
         createTable.update();
         // Look up the freshly created table.
         final Table underlyingTable = schema.getTableOrView(session, viewName + "$1");
-        if (view == null) {
-            view = new MaterializedView(schema, id, viewName, underlyingTable, select, selectSQL);
-        } else {
-            view.replace(underlyingTable, select, selectSQL);
-            view.setModified();
-        }
+        MaterializedView view = new MaterializedView(schema, id, viewName, underlyingTable, select, selectSQL);
         if (comment != null) {
             view.setComment(comment);
         }
         for (Table table : select.getTables()) {
             table.addDependentMaterializedView(view);
         }
-        if (old == null) {
-            db.addSchemaObject(session, view);
-            db.unlockMeta(session);
-        } else {
-            db.updateMeta(session, view);
-        }
+        db.addSchemaObject(session, view);
+        db.unlockMeta(session);
         return 0;
     }
 

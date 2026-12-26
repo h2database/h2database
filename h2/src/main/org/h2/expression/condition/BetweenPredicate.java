@@ -76,17 +76,17 @@ public final class BetweenPredicate extends Condition {
         if (whenOperand) {
             return this;
         }
-        Value value = left.isConstant() ? left.getValue(session) : null,
-                aValue = a.isConstant() ? a.getValue(session) : null,
-                bValue = b.isConstant() ? b.getValue(session) : null;
-        if (value != null) {
+        if (left.isConstant()) {
+            Value value = left.getValue(session);
             if (value == ValueNull.INSTANCE) {
                 return TypedValueExpression.UNKNOWN;
             }
-            if (aValue != null && bValue != null) {
-                return ValueExpression.getBoolean(getValue(session, value, aValue, bValue));
+            if (a.isConstant() && b.isConstant()) {
+                return ValueExpression.getBoolean(getValue(session, value));
             }
         }
+        Value aValue = a.isConstant() ? a.getValue(session) : null,
+                bValue = b.isConstant() ? b.getValue(session) : null;
         if (symmetric) {
             if (aValue == ValueNull.INSTANCE || bValue == ValueNull.INSTANCE) {
                 return TypedValueExpression.UNKNOWN;
@@ -106,7 +106,7 @@ public final class BetweenPredicate extends Condition {
         if (value == ValueNull.INSTANCE) {
             return ValueNull.INSTANCE;
         }
-        return getValue(session, value, a.getValue(session), b.getValue(session));
+        return getValue(session, value);
     }
 
     @Override
@@ -117,16 +117,19 @@ public final class BetweenPredicate extends Condition {
         if (left == ValueNull.INSTANCE) {
             return false;
         }
-        return getValue(session, left, a.getValue(session), b.getValue(session)).isTrue();
+        return getValue(session, left).isTrue();
     }
 
-    private Value getValue(SessionLocal session, Value value, Value aValue, Value bValue) {
-        int cmp1 = session.compareWithNull(aValue, value, false);
-        int cmp2 = session.compareWithNull(value, bValue, false);
+    private Value getValue(SessionLocal session, Value value) {
+        int cmp1 = session.compareWithNull(a.getValue(session), value, false);
+        if (!symmetric && cmp1 > 0) {
+            return ValueBoolean.get(not);
+        }
+        int cmp2 = session.compareWithNull(value, b.getValue(session), false);
         if (cmp1 == Integer.MIN_VALUE) {
             return symmetric || cmp2 <= 0 ? ValueNull.INSTANCE : ValueBoolean.get(not);
         } else if (cmp2 == Integer.MIN_VALUE) {
-            return symmetric || cmp1 <= 0 ? ValueNull.INSTANCE : ValueBoolean.get(not);
+            return ValueNull.INSTANCE;
         } else {
             return ValueBoolean.get(not ^ //
                     (symmetric ? cmp1 <= 0 && cmp2 <= 0 || cmp1 >= 0 && cmp2 >= 0 : cmp1 <= 0 && cmp2 <= 0));

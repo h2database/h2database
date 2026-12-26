@@ -545,26 +545,20 @@ public final class Transaction {
     public void commit() {
         assert !store.isTransactionClosed(transactionId);
         Throwable ex = null;
-        boolean wasActive = false;
         boolean hasChanges = false;
         try {
             long lastState = setStatus(STATUS_COMMITTED);
             hasChanges = hasChanges(lastState);
             int previousStatus = getStatus(lastState);
-            wasActive = isActive(previousStatus);
-            if (wasActive && hasChanges) {
+            if (hasChanges) {
                 store.commit(this, previousStatus == STATUS_COMMITTED);
             }
             markTransactionEnd();
         } catch (Throwable e) {
-            if (wasActive) {
-                ex = e;
-                throw e;
-            }
+            ex = e;
+            throw e;
         } finally {
-            if (wasActive) {
-                close(hasChanges, ex);
-            }
+            close(hasChanges, ex);
         }
     }
 
@@ -614,25 +608,19 @@ public final class Transaction {
     public void rollback() {
         markTransactionEnd();
         Throwable ex = null;
-        boolean wasActive = false;
         boolean hasChanges = false;
         try {
             long lastState = setStatus(STATUS_ROLLED_BACK);
-            wasActive = isActive(getStatus(lastState));
             long logId = getLogId(lastState);
             if (logId > 0) {
                 hasChanges = true;
                 store.rollbackTo(this, logId, 0);
             }
         } catch (Throwable e) {
-            if (wasActive) {
-                ex = e;
-                throw e;
-            }
+            ex = e;
+            throw e;
         } finally {
-            if (wasActive) {
-                close(hasChanges, ex);
-            }
+            close(hasChanges, ex);
         }
     }
 

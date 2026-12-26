@@ -7,6 +7,7 @@ package org.h2.expression.function;
 
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.TypedValueExpression;
 import org.h2.expression.ValueExpression;
 import org.h2.message.DbException;
@@ -99,6 +100,12 @@ public final class CastSpecification extends Function1_2 {
     public boolean isConstant() {
         return left instanceof ValueExpression && (right == null || right.isConstant())
                 && canOptimizeCast(left.getType().getValueType(), type.getValueType());
+    }
+
+    @Override
+    public boolean isEverything(ExpressionVisitor visitor) {
+        return (domain == null || visitor.getType() != ExpressionVisitor.NO_SUBQUERY_OR_DOMAIN_CAST)
+                && super.isEverything(visitor);
     }
 
     private static boolean canOptimizeCast(int src, int dst) {

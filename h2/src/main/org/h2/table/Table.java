@@ -975,12 +975,30 @@ public abstract class Table extends SchemaObject {
      * @param fromTrigger {@code true} if row was modified by INSERT or UPDATE trigger
      */
     public void convertUpdateRow(SessionLocal session, Row row, boolean fromTrigger) {
+        convertUpdateRow(session, row, fromTrigger, false);
+    }
+
+    /**
+     * Converts updated values and reevaluates cleared ({@code null}) generated
+     * columns after {@code ON UPDATE} expressions were applied.
+     *
+     * @param session the session
+     * @param row the row
+     */
+    public void convertOnUpdateRow(SessionLocal session, Row row) {
+        convertUpdateRow(session, row, false, true);
+    }
+
+    private void convertUpdateRow(SessionLocal session, Row row, boolean fromTrigger, boolean keepGenerated) {
         int length = columns.length, generated = 0;
         for (int i = 0; i < length; i++) {
             Value value = row.getValue(i);
             Column column = columns[i];
             if (column.isGenerated()) {
                 if (value != null) {
+                    if (keepGenerated) {
+                        continue;
+                    }
                     if (!fromTrigger) {
                         throw DbException.get(ErrorCode.GENERATED_COLUMN_CANNOT_BE_ASSIGNED_1,
                                 column.getSQLWithTable(new StringBuilder(), TRACE_SQL_FLAGS).toString());

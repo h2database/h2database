@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.Random;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.h2.api.ErrorCode;
 import org.h2.test.TestBase;
 import org.h2.test.TestDb;
@@ -29,6 +30,10 @@ import org.h2.util.Task;
  * MAX(..)).
  */
 public class TestOptimizations extends TestDb {
+
+    private static final AtomicInteger GENERATED_CALL_COUNT = new AtomicInteger();
+    private static final AtomicInteger GENERATED_DEPENDENT_CALL_COUNT = new AtomicInteger();
+    private static final AtomicInteger SHARED_STATE = new AtomicInteger();
 
     /**
      * Run just this test.
@@ -42,6 +47,7 @@ public class TestOptimizations extends TestDb {
     @Override
     public void test() throws Exception {
         deleteDb("optimizations");
+        testOnUpdateGeneratedColumn();
         testConditionsStackOverflow();
         testIdentityIndexUsage();
         testFastRowIdCondition();
@@ -1424,5 +1430,403 @@ public class TestOptimizations extends TestDb {
         rs.next();
         assertTrue(rs.getBoolean(1));
         conn.close();
+    }
+
+    /**
+     * Deterministic counting helper used by {@link #testOnUpdateGeneratedColumn()}.
+     *
+     * @param v input value
+     * @return computed value
+     */
+    public static int deterministicCode(int v) {
+        GENERATED_CALL_COUNT.incrementAndGet();
+        return v * 10;
+    }
+
+    /**
+     * Second deterministic counting helper used by {@link #testOnUpdateGeneratedColumn()}.
+     *
+     * @param v input value
+     * @return computed value
+     */
+    public static int deterministicDependent(int v) {
+        GENERATED_DEPENDENT_CALL_COUNT.incrementAndGet();
+        return v + 10;
+    }
+
+    /**
+     * Non-deterministic helper that updates shared state for ON UPDATE testing.
+     *
+     * @return updated state
+     */
+    public static int updateSharedState() {
+        return SHARED_STATE.addAndGet(100);
+    }
+
+    /**
+     * Non-deterministic helper that reads shared state for ON UPDATE testing.
+     *
+     * @return current state
+     */
+    public static int readSharedState() {
+        return SHARED_STATE.get();
+    }
+
+    /**
+     * Helper that inserts a row into the log table during ON UPDATE.
+     *
+     * @param conn active connection
+     * @return constant flag value
+     * @throws SQLException on failure
+     */
+    public static int insertLogOnUpdate(Connection conn) throws SQLException {
+        try (Statement stat = conn.createStatement()) {
+            stat.execute("INSERT INTO ON_UPDATE_LOG VALUES (1)");
+        }
+        return 1;
+    }
+
+    /**
+     * Helper that changes the session time zone.
+     *
+     * @param conn active connection
+     * @return constant flag value
+     * @throws SQLException on failure
+     */
+    public static int setTimeZoneOnUpdate(Connection conn) throws SQLException {
+        try (Statement stat = conn.createStatement()) {
+            stat.execute("SET TIME ZONE '+03:00'");
+        }
+        return 1;
+    }
+
+    private void testOnUpdateGeneratedColumn() throws SQLException {
+        deleteDb("optimizations");
+        try (Connection conn = getConnection("optimizations");
+                Statement stat = conn.createStatement()) {
+            stat.execute("CREATE ALIAS PURE_CODE DETERMINISTIC FOR '"
+                    + TestOptimizations.class.getName() + ".deterministicCode'");
+            stat.execute("CREATE ALIAS PURE_DEPENDENT DETERMINISTIC FOR '"
+                    + TestOptimizations.class.getName() + ".deterministicDependent'");
+            stat.execute("CREATE ALIAS UPDATE_STATE FOR '"
+                    + TestOptimizations.class.getName() + ".updateSharedState'");
+            stat.execute("CREATE ALIAS READ_STATE FOR '"
+                    + TestOptimizations.class.getName() + ".readSharedState'");
+            stat.execute("CREATE ALIAS INSERT_LOG FOR '"
+                    + TestOptimizations.class.getName() + ".insertLogOnUpdate'");
+            stat.execute("CREATE ALIAS SET_TZ FOR '"
+                    + TestOptimizations.class.getName() + ".setTimeZoneOnUpdate'");
+
+            testOnUpdateIndependentGeneratedColumn(conn, stat);
+            testOnUpdateDependentGeneratedColumn(stat);
+            testOnUpdateNonDeterministicGeneratedColumn(stat);
+            testOnUpdateGeneratedColumnWithSubquery(stat);
+            testOnUpdateGeneratedColumnDomainConstraints(stat);
+            testOnUpdateGeneratedColumnSessionChanges(stat);
+        }
+        deleteDb("optimizations");
+    }
+
+    private void testOnUpdateIndependentGeneratedColumn(Connection conn, Statement stat) throws SQLException {
+        stat.execute("CREATE TABLE ITEMS("
+                + "ID INT PRIMARY KEY, "
+                + "SRC INT, "
+                + "DST INT, "
+                + "REV INT, "
+                + "FLAG INT DEFAULT 0 ON UPDATE 1, "
+                + "CODE INT GENERATED ALWAYS AS (PURE_CODE(SRC)))");
+        stat.execute("INSERT INTO ITEMS(ID, SRC, DST, REV) VALUES "
+                + "(1, 1, 11, 0), (2, 2, 12, 0), (3, 3, 13, 0), (4, 4, 14, 0)");
+
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(4, stat.executeUpdate("UPDATE ITEMS SET SRC = DST, REV = REV + 1"));
+        assertEquals(4, GENERATED_CALL_COUNT.get());
+        try (ResultSet rs = stat.executeQuery(
+                "SELECT ID, SRC, REV, FLAG, CODE FROM ITEMS ORDER BY ID")) {
+            for (int i = 1; i <= 4; i++) {
+                assertTrue(rs.next());
+                assertEquals(i, rs.getInt(1));
+                assertEquals(10 + i, rs.getInt(2));
+                assertEquals(1, rs.getInt(3));
+                assertEquals(1, rs.getInt(4));
+                assertEquals((10 + i) * 10, rs.getInt(5));
+            }
+            assertFalse(rs.next());
+        }
+
+        // Explicit assignment to ON UPDATE column still evaluates once
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(4, stat.executeUpdate("UPDATE ITEMS SET SRC = SRC + 1, FLAG = 2"));
+        assertEquals(4, GENERATED_CALL_COUNT.get());
+
+        // Explicit DEFAULT on generated column still evaluates once
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(4, stat.executeUpdate("UPDATE ITEMS SET SRC = SRC + 1, CODE = DEFAULT"));
+        assertEquals(4, GENERATED_CALL_COUNT.get());
+
+        // No-change update evaluates once and does not fire ON UPDATE
+        stat.execute("UPDATE ITEMS SET FLAG = 0");
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(4, stat.executeUpdate("UPDATE ITEMS SET REV = REV"));
+        assertEquals(4, GENERATED_CALL_COUNT.get());
+        try (ResultSet rs = stat.executeQuery("SELECT MAX(FLAG) FROM ITEMS")) {
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1));
+        }
+
+        // PreparedStatement repeated execution
+        try (PreparedStatement prep = conn.prepareStatement(
+                "UPDATE ITEMS SET SRC = ?, REV = REV + 1 WHERE ID = ?")) {
+            GENERATED_CALL_COUNT.set(0);
+            prep.setInt(1, 50);
+            prep.setInt(2, 1);
+            assertEquals(1, prep.executeUpdate());
+            assertEquals(1, GENERATED_CALL_COUNT.get());
+
+            GENERATED_CALL_COUNT.set(0);
+            prep.setInt(1, 60);
+            prep.setInt(2, 2);
+            assertEquals(1, prep.executeUpdate());
+            assertEquals(1, GENERATED_CALL_COUNT.get());
+        }
+
+        // MERGE INTO ... USING ... WHEN MATCHED THEN UPDATE
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(2, stat.executeUpdate(
+                "MERGE INTO ITEMS T USING (VALUES (1, 70), (2, 80)) S(ID, V) ON T.ID = S.ID "
+                + "WHEN MATCHED THEN UPDATE SET SRC = S.V, REV = REV + 1"));
+        assertEquals(2, GENERATED_CALL_COUNT.get());
+
+        // MERGE INTO ... KEY(...)
+        GENERATED_CALL_COUNT.set(0);
+        assertEquals(1, stat.executeUpdate(
+                "MERGE INTO ITEMS(ID, SRC, DST, REV) KEY(ID) VALUES (3, 90, 13, 9)"));
+        assertEquals(1, GENERATED_CALL_COUNT.get());
+
+        // DECRYPT generated column matches explicit ON UPDATE assignment
+        stat.execute("CREATE TABLE DECRYPT_T("
+                + "ID INT PRIMARY KEY, "
+                + "SRC VARBINARY(32), "
+                + "DST VARBINARY(32), "
+                + "FLAG INT DEFAULT 0 ON UPDATE 1, "
+                + "CODE VARBINARY(32) GENERATED ALWAYS AS ("
+                + "SUBSTRING(DECRYPT('AES', X'000102030405060708090A0B0C0D0E0F', SRC), 1, 4)))");
+        stat.execute("INSERT INTO DECRYPT_T(ID, SRC, DST) VALUES "
+                + "(1, ENCRYPT('AES', X'000102030405060708090A0B0C0D0E0F', X'11223344'), "
+                + "ENCRYPT('AES', X'000102030405060708090A0B0C0D0E0F', X'55667788'))");
+        assertEquals(1, stat.executeUpdate("UPDATE DECRYPT_T SET SRC = DST"));
+        try (ResultSet rs = stat.executeQuery("SELECT FLAG, CODE FROM DECRYPT_T")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1));
+            assertEquals(new byte[] { 0x55, 0x66, 0x77, (byte) 0x88 },
+                    rs.getBytes(2));
+        }
+    }
+
+    private void testOnUpdateDependentGeneratedColumn(Statement stat) throws SQLException {
+        stat.execute("CREATE DOMAIN ON_UPDATE_FLAG AS INT DEFAULT 0 ON UPDATE 1");
+        stat.execute("CREATE TABLE MIXED("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U1 INT DEFAULT 0 ON UPDATE 1, "
+                + "U2 ON_UPDATE_FLAG, "
+                + "G_INDEPENDENT INT GENERATED ALWAYS AS (PURE_CODE(V)), "
+                + "G_DEPENDENT_U1 INT GENERATED ALWAYS AS (PURE_DEPENDENT(U1)), "
+                + "G_DEPENDENT_U2 INT GENERATED ALWAYS AS (U2 + 100))");
+        stat.execute("INSERT INTO MIXED(ID, V) VALUES (1, 1), (2, 2), (3, 3)");
+
+        GENERATED_CALL_COUNT.set(0);
+        GENERATED_DEPENDENT_CALL_COUNT.set(0);
+        assertEquals(3, stat.executeUpdate("UPDATE MIXED SET V = V + 10"));
+        assertEquals(3, GENERATED_CALL_COUNT.get());
+        assertEquals(6, GENERATED_DEPENDENT_CALL_COUNT.get());
+        try (ResultSet rs = stat.executeQuery(
+                "SELECT ID, U1, U2, G_INDEPENDENT, G_DEPENDENT_U1, G_DEPENDENT_U2 "
+                + "FROM MIXED ORDER BY ID")) {
+            for (int i = 1; i <= 3; i++) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(2));
+                assertEquals(1, rs.getInt(3));
+                assertEquals((10 + i) * 10, rs.getInt(4));
+                assertEquals(11, rs.getInt(5));
+                assertEquals(101, rs.getInt(6));
+            }
+            assertFalse(rs.next());
+        }
+
+        // Explicit assignment to U1 while U2 still uses ON UPDATE: G_DEPENDENT_U1 is computed once
+        GENERATED_CALL_COUNT.set(0);
+        GENERATED_DEPENDENT_CALL_COUNT.set(0);
+        assertEquals(3, stat.executeUpdate("UPDATE MIXED SET V = V + 10, U1 = 5"));
+        assertEquals(3, GENERATED_CALL_COUNT.get());
+        assertEquals(3, GENERATED_DEPENDENT_CALL_COUNT.get());
+        try (ResultSet rs = stat.executeQuery(
+                "SELECT G_DEPENDENT_U1, G_DEPENDENT_U2 FROM MIXED ORDER BY ID")) {
+            for (int i = 1; i <= 3; i++) {
+                assertTrue(rs.next());
+                assertEquals(15, rs.getInt(1));
+                assertEquals(101, rs.getInt(2));
+            }
+            assertFalse(rs.next());
+        }
+    }
+
+    private void testOnUpdateNonDeterministicGeneratedColumn(Statement stat) throws SQLException {
+        SHARED_STATE.set(0);
+        stat.execute("CREATE TABLE DYNAMIC_T("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U INT DEFAULT 0 ON UPDATE UPDATE_STATE(), "
+                + "G INT GENERATED ALWAYS AS (READ_STATE()))");
+        stat.execute("INSERT INTO DYNAMIC_T(ID, V) VALUES (1, 1)");
+        assertEquals(1, stat.executeUpdate("UPDATE DYNAMIC_T SET V = 2"));
+        try (ResultSet rs = stat.executeQuery("SELECT U, G FROM DYNAMIC_T")) {
+            assertTrue(rs.next());
+            assertEquals(100, rs.getInt(1));
+            assertEquals(100, rs.getInt(2));
+        }
+
+        // Session variable generated column with SET() in ON UPDATE
+        stat.execute("SET @G_VAR = 1");
+        stat.execute("CREATE TABLE VAR_T("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U INT DEFAULT 0 ON UPDATE SET(@G_VAR, 2), "
+                + "G INT GENERATED ALWAYS AS (@G_VAR))");
+        stat.execute("INSERT INTO VAR_T(ID, V) VALUES (1, 1)");
+        assertEquals(1, stat.executeUpdate("UPDATE VAR_T SET V = 2"));
+        try (ResultSet rs = stat.executeQuery("SELECT U, G FROM VAR_T")) {
+            assertTrue(rs.next());
+            assertEquals(2, rs.getInt(1));
+            assertEquals(2, rs.getInt(2));
+        }
+    }
+
+    private void testOnUpdateGeneratedColumnWithSubquery(Statement stat) throws SQLException {
+        stat.execute("CREATE TABLE SUBQ_VALUES("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U INT DEFAULT 0 ON UPDATE 1, "
+                + "G BOOLEAN GENERATED ALWAYS AS (1 IN (VALUES (U))))");
+        stat.execute("INSERT INTO SUBQ_VALUES(ID, V) VALUES (1, 1)");
+        assertEquals(1, stat.executeUpdate("UPDATE SUBQ_VALUES SET V = 2"));
+        try (ResultSet rs = stat.executeQuery("SELECT U, G FROM SUBQ_VALUES")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1));
+            assertTrue(rs.getBoolean(2));
+        }
+
+        stat.execute("CREATE TABLE ON_UPDATE_LOG(X INT)");
+        stat.execute("CREATE TABLE SUBQ_LOG("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U INT DEFAULT 0 ON UPDATE INSERT_LOG(), "
+                + "G INT GENERATED ALWAYS AS ((SELECT COUNT(*) FROM ON_UPDATE_LOG)))");
+        stat.execute("INSERT INTO SUBQ_LOG(ID, V) VALUES (1, 1)");
+        assertEquals(1, stat.executeUpdate("UPDATE SUBQ_LOG SET V = 2"));
+        try (ResultSet rs = stat.executeQuery("SELECT U, G FROM SUBQ_LOG")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1));
+            assertEquals(1, rs.getInt(2));
+        }
+    }
+
+    private void testOnUpdateGeneratedColumnDomainConstraints(Statement stat) throws SQLException {
+        stat.execute("CREATE TABLE VALIDATE_T("
+                + "ID INT PRIMARY KEY, "
+                + "V INT, "
+                + "U INT DEFAULT 1 ON UPDATE NULL, "
+                + "G INT NOT NULL GENERATED ALWAYS AS (U))");
+        stat.execute("INSERT INTO VALIDATE_T(ID, V) VALUES (1, 1)");
+        assertThrows(ErrorCode.NULL_NOT_ALLOWED, stat).executeUpdate("UPDATE VALIDATE_T SET V = 2");
+
+        // Domain constraint on generated column when ON UPDATE changes a session variable
+        stat.execute("SET @MAX_VAL = 5");
+        stat.execute("CREATE DOMAIN MAX_VAL_DOM AS INT CHECK (VALUE <= @MAX_VAL)");
+        stat.execute("CREATE TABLE DOMAIN_GEN_T("
+                + "ID INT PRIMARY KEY, "
+                + "X INT, "
+                + "U INT DEFAULT 0 ON UPDATE SET(@MAX_VAL, 1), "
+                + "G MAX_VAL_DOM GENERATED ALWAYS AS (X))");
+        stat.execute("INSERT INTO DOMAIN_GEN_T(ID, X) VALUES (1, 1)");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .executeUpdate("UPDATE DOMAIN_GEN_T SET X = 3");
+
+        // CAST(... AS domain) inside generated expression when ON UPDATE changes a session variable
+        stat.execute("SET @MAX_VAL = 5");
+        stat.execute("CREATE TABLE DOMAIN_CAST_T("
+                + "ID INT PRIMARY KEY, "
+                + "X INT, "
+                + "U INT DEFAULT 0 ON UPDATE SET(@MAX_VAL, 1), "
+                + "G INT GENERATED ALWAYS AS (CAST(X AS MAX_VAL_DOM)))");
+        stat.execute("INSERT INTO DOMAIN_CAST_T(ID, X) VALUES (1, 1)");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .executeUpdate("UPDATE DOMAIN_CAST_T SET X = 3");
+
+        // CAST(... AS domain) whose own CHECK constraint has side effects
+        stat.execute("SET @STEP_COUNT = 0");
+        stat.execute("CREATE DOMAIN STEP_DOM AS INT CHECK (SET(@STEP_COUNT, @STEP_COUNT + 1) < 2)");
+        stat.execute("CREATE TABLE DOMAIN_CAST_STEP_T("
+                + "ID INT PRIMARY KEY, "
+                + "X INT, "
+                + "U INT DEFAULT 0 ON UPDATE 1, "
+                + "G INT GENERATED ALWAYS AS (CAST(X AS STEP_DOM)))");
+        stat.execute("SET @STEP_COUNT = 0");
+        stat.execute("INSERT INTO DOMAIN_CAST_STEP_T(ID, X) VALUES (1, 1)");
+        stat.execute("SET @STEP_COUNT = 0");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .executeUpdate("UPDATE DOMAIN_CAST_STEP_T SET X = 2");
+
+        // A subquery in a domain constraint can change state on each check.
+        stat.execute("SET @STEP_COUNT = 0");
+        stat.execute("CREATE DOMAIN SUBQ_DOM AS INT CHECK ("
+                + "(VALUES (SET(@STEP_COUNT, @STEP_COUNT + 1)) FETCH FIRST ROW ONLY) < 2)");
+        stat.execute("CREATE TABLE DOMAIN_SUBQ_T(X INT, U INT DEFAULT 0 ON UPDATE 1, "
+                + "G SUBQ_DOM GENERATED ALWAYS AS (X))");
+        stat.execute("SET @STEP_COUNT = 0");
+        stat.execute("INSERT INTO DOMAIN_SUBQ_T(X) VALUES (1)");
+        stat.execute("SET @STEP_COUNT = 0");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .executeUpdate("UPDATE DOMAIN_SUBQ_T SET X = 2");
+
+        // Domain CHECK on ON UPDATE column itself changing a session variable
+        stat.execute("SET @MAX_VAL = 5");
+        stat.execute("CREATE DOMAIN CHANGING_DOM AS INT CHECK (SET(@MAX_VAL, 1) >= 0)");
+        stat.execute("CREATE TABLE DOMAIN_CHANGE_ON_UPDATE_T("
+                + "ID INT PRIMARY KEY, "
+                + "X INT, "
+                + "U CHANGING_DOM DEFAULT 0 ON UPDATE 1, "
+                + "G MAX_VAL_DOM GENERATED ALWAYS AS (X))");
+        stat.execute("INSERT INTO DOMAIN_CHANGE_ON_UPDATE_T(ID, X) VALUES (1, 1)");
+        stat.execute("SET @MAX_VAL = 5");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .executeUpdate("UPDATE DOMAIN_CHANGE_ON_UPDATE_T SET X = 3");
+    }
+
+    private void testOnUpdateGeneratedColumnSessionChanges(Statement stat) throws SQLException {
+        // ON UPDATE or another generated column can change the session time zone.
+        for (String expression : new String[] { "SET_TZ()", "1 IN (VALUES (SET_TZ()))",
+                "(VALUES (SET_TZ()) FETCH FIRST ROW ONLY)", "ARRAY(VALUES (SET_TZ()))[1]",
+                "DATA_TYPE_SQL('PUBLIC', 'TZ_T', 'TABLE', SET_TZ()) = 'INTEGER'" }) {
+            testOnUpdateTimeZone(stat, expression, "1");
+            testOnUpdateTimeZone(stat, "1", expression);
+        }
+    }
+
+    private void testOnUpdateTimeZone(Statement stat, String onUpdate, String generated) throws SQLException {
+        stat.execute("CREATE TABLE TZ_T(V INT, D TIMESTAMP, U INT DEFAULT 0 ON UPDATE (" + onUpdate + "), "
+                + "G_HOUR INT GENERATED ALWAYS AS (EXTRACT(TIMEZONE_HOUR FROM D)), "
+                + "G_TS TIMESTAMP WITH TIME ZONE GENERATED ALWAYS AS (D), "
+                + "G_SET INT GENERATED ALWAYS AS (" + generated + "))");
+        stat.execute("INSERT INTO TZ_T(V, D) VALUES (1, TIMESTAMP '2026-01-01 12:00:00')");
+        stat.execute("SET TIME ZONE 'UTC'");
+        assertEquals(1, stat.executeUpdate("UPDATE TZ_T SET V = 2"));
+        try (ResultSet rs = stat.executeQuery("SELECT U, G_HOUR, EXTRACT(TIMEZONE_HOUR FROM G_TS) FROM TZ_T")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1));
+            assertEquals(3, rs.getInt(2));
+            assertEquals(3, rs.getInt(3));
+        }
+        stat.execute("DROP TABLE TZ_T");
     }
 }

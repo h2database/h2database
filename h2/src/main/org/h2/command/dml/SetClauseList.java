@@ -7,6 +7,7 @@ package org.h2.command.dml;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 
 import org.h2.api.ErrorCode;
 import org.h2.engine.Constants;
@@ -21,6 +22,7 @@ import org.h2.result.LocalResult;
 import org.h2.result.ResultTarget;
 import org.h2.result.Row;
 import org.h2.result.SearchRow;
+import org.h2.schema.Domain;
 import org.h2.table.Column;
 import org.h2.table.ColumnResolver;
 import org.h2.table.DataChangeDeltaTable.ResultOption;
@@ -40,6 +42,9 @@ public final class SetClauseList implements HasSQL {
     private final UpdateAction[] actions;
 
     private boolean onUpdate;
+
+    // Only explicitly marked columns may keep their first-pass value.
+    private boolean[] reuseGenerated;
 
     public SetClauseList(Table table) {
         this.table = table;
@@ -151,16 +156,19 @@ public final class SetClauseList implements HasSQL {
         boolean result = true;
         if (onUpdate) {
             if (!oldRow.hasSameValues(newRow)) {
+                boolean[] reuse = reuseGenerated;
                 for (int i = 0; i < columnCount; i++) {
                     if (actions[i] == UpdateAction.ON_UPDATE) {
                         newRow.setValue(i, columns[i].getEffectiveOnUpdateExpression().getValue(session));
-                    } else if (columns[i].isGenerated()) {
+                    } else if (columns[i].isGenerated() && (reuse == null || !reuse[i])) {
                         newRow.setValue(i, null);
                     }
                 }
-                // Convert on update expressions and reevaluate
-                // generated columns
-                table.convertUpdateRow(session, newRow, false);
+                if (reuse == null) {
+                    table.convertUpdateRow(session, newRow, false);
+                } else {
+                    table.convertOnUpdateRow(session, newRow);
+                }
             } else if (updateToCurrentValuesReturnsZero) {
                 result = false;
             }
@@ -220,19 +228,73 @@ public final class SetClauseList implements HasSQL {
     void mapAndOptimize(SessionLocal session, ColumnResolver resolver1, ColumnResolver resolver2) {
         Column[] columns = table.getColumns();
         boolean onUpdate = false;
+        boolean hasGenerated = false;
         for (int i = 0; i < actions.length; i++) {
             UpdateAction action = actions[i];
+            Column column = columns[i];
             if (action != null) {
                 action.mapAndOptimize(session, resolver1, resolver2);
-            } else {
-                Column column = columns[i];
-                if (column.getEffectiveOnUpdateExpression() != null) {
-                    actions[i] = UpdateAction.ON_UPDATE;
-                    onUpdate = true;
-                }
+            } else if (column.getEffectiveOnUpdateExpression() != null) {
+                actions[i] = UpdateAction.ON_UPDATE;
+                onUpdate = true;
+            }
+            if (column.isGenerated()) {
+                hasGenerated = true;
             }
         }
         this.onUpdate = onUpdate;
+        if (onUpdate && hasGenerated && isOnUpdatePassSafe(columns)) {
+            HashSet<Column> referencedColumns = new HashSet<>();
+            for (int i = 0; i < columns.length; i++) {
+                Column column = columns[i];
+                if (column.isGenerated() && canReuseGeneratedValue(column, referencedColumns)) {
+                    if (reuseGenerated == null) {
+                        reuseGenerated = new boolean[columns.length];
+                    }
+                    reuseGenerated[i] = true;
+                }
+            }
+        }
+    }
+
+    private boolean isOnUpdatePassSafe(Column[] columns) {
+        // A side effect in one expression can affect other generated columns.
+        // Skip this optimization for domain constraints, domain casts, and subqueries.
+        for (int i = 0; i < columns.length; i++) {
+            Column column = columns[i];
+            for (Domain domain = column.getDomain(); domain != null; domain = domain.getDomain()) {
+                if (domain.getConstraints() != null && !domain.getConstraints().isEmpty()) {
+                    return false;
+                }
+            }
+            if (actions[i] == UpdateAction.ON_UPDATE || column.isGenerated()) {
+                Expression e = column.isGenerated() ? column.getEffectiveDefaultExpression()
+                        : column.getEffectiveOnUpdateExpression();
+                if (e == null || !e.isEverything(ExpressionVisitor.NO_SUBQUERY_OR_DOMAIN_CAST_VISITOR)
+                        || !e.isEverything(ExpressionVisitor.READONLY_VISITOR)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean canReuseGeneratedValue(Column column, HashSet<Column> referencedColumns) {
+        Expression expression = column.getEffectiveDefaultExpression();
+        if (!expression.isEverything(ExpressionVisitor.DETERMINISTIC_VISITOR)) {
+            return false;
+        }
+        referencedColumns.clear();
+        if (!expression.isEverything(ExpressionVisitor.getColumnsVisitor(referencedColumns, table))) {
+            return false;
+        }
+        for (Column referenced : referencedColumns) {
+            int columnId = referenced.getColumnId();
+            if (columnId >= 0 && actions[columnId] == UpdateAction.ON_UPDATE) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

@@ -151,7 +151,7 @@ public final class DataTypeSQLFunction extends FunctionN {
         case ExpressionVisitor.DETERMINISTIC:
             return false;
         }
-        return true;
+        return super.isEverything(visitor);
     }
 
 }

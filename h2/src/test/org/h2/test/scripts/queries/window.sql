@@ -13,6 +13,24 @@ INSERT INTO TEST VALUES
     (4, 1, 2);
 > update count: 4
 
+SET @N = 0;
+> ok
+
+SELECT ID, SUM(ID) FILTER (WHERE SET(@N, @N + 1) > 0) OVER (ORDER BY ID) AS S FROM TEST ORDER BY ID;
+> ID S
+> -- --
+> 1  1
+> 2  3
+> 3  6
+> 4  10
+> rows (ordered): 4
+
+CALL @N;
+>> 4
+
+SET @N = NULL;
+> ok
+
 SELECT *, ROW_NUMBER() OVER W FROM TEST;
 > exception WINDOW_NOT_FOUND_1
 

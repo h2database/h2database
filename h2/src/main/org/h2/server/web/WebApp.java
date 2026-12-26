@@ -56,6 +56,7 @@ import org.h2.tools.RunScript;
 import org.h2.tools.Script;
 import org.h2.tools.SimpleResultSet;
 import org.h2.util.JdbcUtils;
+import org.h2.util.MathUtils;
 import org.h2.util.NetUtils;
 import org.h2.util.NetworkConnectionInfo;
 import org.h2.util.Profiler;
@@ -112,6 +113,11 @@ public class WebApp {
 
     private Profiler profiler;
 
+    /**
+     * The nonce of the scripts in the current response.
+     */
+    private String nonce;
+
     WebApp(WebServer server) {
         this.server = server;
     }
@@ -156,6 +162,7 @@ public class WebApp {
                 "jsp".equals(suffix)) {
             cache = false;
             mimeType = "text/html";
+            nonce = StringUtils.convertBytesToHex(MathUtils.secureRandomBytes(16));
             if (session == null) {
                 session = server.createNewSession(
                         NetUtils.ipToShortForm(null, networkConnectionInfo.getClientAddr(), false).toString());
@@ -280,6 +287,29 @@ public class WebApp {
         }
         trace("return " + file);
         return file;
+    }
+
+    /**
+     * Get the value of the Content-Security-Policy header for the current
+     * response. Only the scripts of the page templates are allowed to run.
+     *
+     * @return the policy, or null if the response is not a page
+     */
+    String getContentSecurityPolicy() {
+        return "text/html".equals(mimeType)
+                ? "script-src 'nonce-" + nonce + "'; object-src 'none'; base-uri 'none'" : null;
+    }
+
+    /**
+     * Convert a page template to text, and set the nonce of its scripts. This
+     * is done before any other value is inserted, so that data shown in the
+     * page can not refer to the nonce.
+     *
+     * @param template the content of the file
+     * @return the page
+     */
+    String getPage(byte[] template) {
+        return StringUtils.replaceAll(new String(template, StandardCharsets.UTF_8), "${nonce}", nonce);
     }
 
     private boolean checkAdmin(String file) {
@@ -547,12 +577,12 @@ public class WebApp {
                 columnsBuilder.append(' ');
             }
             columnsBuilder.append(column.getName());
-            String col = escapeIdentifier(column.getName());
+            String col = encodeIdentifier(column.getName());
             String level = mainSchema ? ", 1, 1" : ", 2, 2";
             builder.append("setNode(").append(treeIndex).append(level)
                     .append(", 'column', '")
                     .append(escapeTreeText(column.getName()))
-                    .append("', 'javascript:ins(\\'").append(col).append("\\')');\n");
+                    .append("', '").append(col).append("');\n");
             treeIndex++;
             if (mainSchema && showColumnTypes) {
                 builder.append("setNode(").append(treeIndex)
@@ -565,9 +595,15 @@ public class WebApp {
         return treeIndex;
     }
 
-    private static String escapeIdentifier(String name) {
-        return StringUtils.urlEncode(
-                PageParser.escapeJavaScript(name)).replace('+', ' ');
+    /**
+     * Encode the text that is inserted into the query when a tree node is
+     * clicked. It is decoded by the function insertText in query.jsp.
+     *
+     * @param name the identifier
+     * @return the encoded identifier, which is safe in a JavaScript string
+     */
+    private static String encodeIdentifier(String name) {
+        return StringUtils.urlEncode(name).replace('+', ' ');
     }
 
     /**
@@ -739,11 +775,11 @@ public class WebApp {
         if (!mainSchema) {
             tab = schema.quotedName + '.' + tab;
         }
-        tab = escapeIdentifier(tab);
+        tab = encodeIdentifier(tab);
         builder.append("setNode(").append(treeIndex).append(indentation)
                 .append(" '").append(isView ? "view" : "table").append("', '")
                 .append(escapeTreeText(table.getName()))
-                .append("', 'javascript:ins(\\'").append(tab).append("\\',true)');\n");
+                .append("', '").append(tab).append("', true);\n");
         treeIndex++;
         if (showColumns) {
             StringBuilder columnsBuilder = new StringBuilder();
@@ -899,10 +935,8 @@ public class WebApp {
             stackTrace = StringUtils.replaceAll(stackTrace, "\t",
                     "&nbsp;&nbsp;&nbsp;&nbsp;");
             String message = PageParser.escapeHtml(e.getMessage());
-            String error = "<a class=\"error\" href=\"#\" " +
-                    "onclick=\"var x=document.getElementById('st" + id +
-                    "').style;x.display=x.display==''?'none':'';\">" + message +
-                    "</a>";
+            String error = "<a class=\"error\" href=\"#\" data-toggle=\"st" + id + "\">" +
+                    message + "</a>";
             if (e instanceof SQLException) {
                 SQLException se = (SQLException) e;
                 error += " " + se.getSQLState() + "/" + se.getErrorCode();
@@ -1002,9 +1036,7 @@ public class WebApp {
             long time = System.currentTimeMillis() - start;
             String success;
             if (time > 1000) {
-                success = "<a class=\"error\" href=\"#\" " +
-                    "onclick=\"var x=document.getElementById('prof').style;x." +
-                    "display=x.display==''?'none':'';\">" +
+                success = "<a class=\"error\" href=\"#\" data-toggle=\"prof\">" +
                     "${text.login.testSuccessful}</a>" +
                     "<span style=\"display: none;\" id=\"prof\"><br />" +
                     PageParser.escapeHtml(profOpen) +
@@ -1098,7 +1130,7 @@ public class WebApp {
             }
             final Connection conn = session.getConnection();
             if (SysProperties.CONSOLE_STREAM && server.getAllowChunked()) {
-                String page = new String(server.getFile("result.jsp"), StandardCharsets.UTF_8);
+                String page = getPage(server.getFile("result.jsp"));
                 int idx = page.indexOf("${result}");
                 // the first element of the list is the header, the last the
                 // footer
@@ -1209,9 +1241,7 @@ public class WebApp {
                     sqlUpper.contains("DROP") ||
                     sqlUpper.contains("ALTER") ||
                     sqlUpper.contains("RUNSCRIPT")) {
-                String sessionId = attributes.getProperty("jsessionid");
-                buff.append("<script type=\"text/javascript\">parent['h2menu'].location='tables.do?jsessionid=")
-                        .append(sessionId).append("';</script>");
+                buff.append("<span data-refresh=\"tables.do?jsessionid=${sessionId}\"></span>");
             }
             Statement stat;
             DbContents contents = session.getContents();
@@ -1493,8 +1523,6 @@ public class WebApp {
                 append(i).
                 append("&jsessionid=${sessionId}\" target=\"h2query\" >").
                 append("<img width=16 height=16 src=\"ico_write.gif\" " +
-                        "onmouseover = \"this.className ='icon_hover'\" ").
-                append("onmouseout = \"this.className ='icon'\" " +
                         "class=\"icon\" alt=\"${text.resultEdit.edit}\" ").
                 append("title=\"${text.resultEdit.edit}\" border=\"1\"/></a>").
                 append("</td><td>").
@@ -1637,22 +1665,18 @@ public class WebApp {
                 buff.append("<tr>");
                 if (edit) {
                     buff.append("<td>").
-                        append("<img onclick=\"javascript:editRow(").
+                        append("<img data-edit=\"edit\" data-row=\"").
                         append(rs.getRow()).
-                        append(",'${sessionId}', '${text.resultEdit.save}', " +
-                                "'${text.resultEdit.cancel}'").
-                        append(")\" width=16 height=16 src=\"ico_write.gif\" " +
-                                "onmouseover = \"this.className ='icon_hover'\" " +
-                                "onmouseout = \"this.className ='icon'\" " +
+                        append("\" data-ok=\"${text.resultEdit.save}\" " +
+                                "data-cancel=\"${text.resultEdit.cancel}\" ").
+                        append("width=16 height=16 src=\"ico_write.gif\" " +
                                 "class=\"icon\" alt=\"${text.resultEdit.edit}\" " +
                                 "title=\"${text.resultEdit.edit}\" border=\"1\"/>").
-                        append("<img onclick=\"javascript:deleteRow(").
+                        append("<img data-edit=\"delete\" data-row=\"").
                         append(rs.getRow()).
-                        append(",'${sessionId}', '${text.resultEdit.delete}', " +
-                                "'${text.resultEdit.cancel}'").
-                        append(")\" width=16 height=16 src=\"ico_remove.gif\" " +
-                                "onmouseover = \"this.className ='icon_hover'\" " +
-                                "onmouseout = \"this.className ='icon'\" " +
+                        append("\" data-ok=\"${text.resultEdit.delete}\" " +
+                                "data-cancel=\"${text.resultEdit.cancel}\" ").
+                        append("width=16 height=16 src=\"ico_remove.gif\" " +
                                 "class=\"icon\" alt=\"${text.resultEdit.delete}\" " +
                                 "title=\"${text.resultEdit.delete}\" border=\"1\" /></a>").
                         append("</td>");
@@ -1686,11 +1710,9 @@ public class WebApp {
         }
         if (edit) {
             buff.append("<tr><td>").
-                append("<img onclick=\"javascript:editRow(-1, " +
-                        "'${sessionId}', '${text.resultEdit.save}', '${text.resultEdit.cancel}'").
-                append(")\" width=16 height=16 src=\"ico_add.gif\" " +
-                        "onmouseover = \"this.className ='icon_hover'\" " +
-                        "onmouseout = \"this.className ='icon'\" " +
+                append("<img data-edit=\"edit\" data-row=\"-1\" " +
+                        "data-ok=\"${text.resultEdit.save}\" data-cancel=\"${text.resultEdit.cancel}\" ").
+                append("width=16 height=16 src=\"ico_add.gif\" " +
                         "class=\"icon\" alt=\"${text.resultEdit.add}\" " +
                         "title=\"${text.resultEdit.add}\" border=\"1\"/>").
                 append("</td>");

@@ -9,7 +9,8 @@ Initial Developer: H2 Group
     <meta name="viewport" content="width=device-width, initial-scale=0.9" />
     <title>${text.a.title}</title>
     <link rel="stylesheet" type="text/css" href="stylesheet.css" />
-    <script type="text/javascript">
+    <script type="text/javascript" nonce="${nonce}" src="common.js"></script>
+    <script type="text/javascript" nonce="${nonce}">
         if (self.name == 'h2result' || self.name == 'h2query' || self.name == 'h2menu') {
             parent.location = "login.jsp";
         }
@@ -17,9 +18,7 @@ Initial Developer: H2 Group
 </head>
 <body style="margin: 20px">
     <form name="login" method="post" action="login.do?jsessionid=${sessionId}" id="login">
-    <p>                    <select name="language" size="1"
-                        onchange="javascript:document.location='index.do?jsessionid=${sessionId}&amp;language='+login.language.value;"
-                    >
+    <p>                    <select name="language" size="1">
                     ${languageCombo}
                     </select>
     &nbsp;&nbsp; <a href="admin.do?jsessionid=${sessionId}">${text.login.goAdmin}</a>
@@ -37,10 +36,7 @@ Initial Developer: H2 Group
             <tr class="login">
                 <td class="login">${text.login.savedSetting}:</td>
                 <td class="login">
-                    <select name="setting" size="1"
-                        style="width:300px"
-                        onchange="javascript:document.location='index.do?jsessionid=${sessionId}&amp;setting='+login.setting.value;"
-                    >
+                    <select name="setting" size="1" style="width:300px">
                     ${settingsList}
                     </select>
                 </td>
@@ -49,8 +45,8 @@ Initial Developer: H2 Group
                 <td class="login">${text.login.settingName}:</td>
                 <td class="login">
                     <input type="text" name="name" value="${name}" style="width:200px;" />
-                    <input type="button" class="button" value="${text.login.save}" onclick="javascript:document.login.action='settingSave.do?jsessionid=${sessionId}';submit()" />
-                    <input type="button" class="button" value="${text.login.remove}" onclick="javascript:document.login.action='settingRemove.do?jsessionid=${sessionId}';submit()" />
+                    <input type="button" class="button" value="${text.login.save}" data-action="settingSave.do" />
+                    <input type="button" class="button" value="${text.login.remove}" data-action="settingRemove.do" />
                 </td>
             </tr>
             <tr class="login">
@@ -64,7 +60,7 @@ Initial Developer: H2 Group
             </tr>
             <tr class="login">
                 <td class="login">
-                    <a href="#" onclick="var x=document.getElementById('url').style;x.display=x.display==''?'none':'';">
+                    <a href="#" data-toggle="url">
                         ${text.login.jdbcUrl}</a>:</td>
                 <td class="login"><input type="text" name="url" value="${url}" style="width:300px;" /></td>
             </tr>
@@ -81,7 +77,7 @@ Initial Developer: H2 Group
                 <td class="login">
                     <input type="submit" class="button" value="${text.login.connect}" />
                     &nbsp;
-                    <input type="button" class="button" value="${text.login.testConnection}" onclick="javascript:document.login.action='test.do?jsessionid=${sessionId}';submit()" />
+                    <input type="button" class="button" value="${text.login.testConnection}" data-action="test.do" />
                     <br />
                     <br />
                 </td>
@@ -128,4 +124,16 @@ Initial Developer: H2 Group
         </div>
         <p class="error">${error}</p>
     </form>
+    <script type="text/javascript" nonce="${nonce}">
+        document.login.language.onchange = document.login.setting.onchange = function() {
+            document.location = 'index.do?jsessionid=${sessionId}&' + this.name + '=' + this.value;
+        };
+        var buttons = document.querySelectorAll('[data-action]');
+        for (var i = 0; i < buttons.length; i++) {
+            buttons[i].onclick = function() {
+                document.login.action = this.getAttribute('data-action') + '?jsessionid=${sessionId}';
+                document.login.submit();
+            };
+        }
+    </script>
 </body></html>

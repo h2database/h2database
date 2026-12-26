@@ -5,6 +5,9 @@
  */
 
 addEvent(window, "load", initSort);
+addEvent(window, "load", refreshTables);
+addEvent(document, "click", editClick);
+addEvent(document, "keydown", editKeyDown);
 
 function addEvent(elm, evType, fn, useCapture) {
     // addEvent and removeEvent
@@ -34,22 +37,56 @@ function initSort() {
             for(var j=0;j<header.cells.length;j++) {
                 var cell = header.cells[j];
                 var text = cell.innerHTML;
-                cell.innerHTML = '<a href="#" style="text-decoration: none;" class="sortHeader" onclick="resortTable(this);">'+text+'<span class="sortArrow">&nbsp;&nbsp;</span></a>';
+                cell.innerHTML = '<a href="#" style="text-decoration: none;" class="sortHeader">'+text+'<span class="sortArrow">&nbsp;&nbsp;</span></a>';
+                cell.firstChild.onclick = function() {
+                    resortTable(this);
+                };
             }
         }
     }
 }
 
-function editRow(row, session, write, undo) {
+function refreshTables() {
+    // the list of tables may have changed
+    var refresh = document.querySelector('[data-refresh]');
+    if (refresh) {
+        parent['h2menu'].location = refresh.getAttribute('data-refresh');
+    }
+}
+
+function getIcon(src, action, row, title) {
+    return '<img width=16 height=16 src="'+src+'" data-edit="'+action+'" data-row="'+row+'" class="icon" alt="'+title+'" title="'+title+'" border="1"/>';
+}
+
+function editClick(event) {
+    var icon = event.target;
+    var row = icon.getAttribute('data-row');
+    switch (icon.getAttribute('data-edit')) {
+    case 'edit':
+        editRow(row, icon.getAttribute('data-ok'), icon.getAttribute('data-cancel'));
+        break;
+    case 'delete':
+        deleteRow(row, icon.getAttribute('data-ok'), icon.getAttribute('data-cancel'));
+        break;
+    case 'editOk':
+        editOk(row);
+        break;
+    case 'deleteOk':
+        deleteOk(row);
+        break;
+    case 'cancel':
+        editCancel(row);
+    }
+}
+
+function editRow(row, write, undo) {
     var table = document.getElementById('editTable');
     var y = row < 0 ? table.rows.length - 1 : row;
     var i;
     for(i=1; i<table.rows.length; i++) {
         var cell = table.rows[i].cells[0];
         if (i == y) {
-            var edit = '<img width=16 height=16 src="ico_ok.gif" onclick="editOk('+row+')" onmouseover = "this.className =\'icon_hover\'" onmouseout = "this.className=\'icon\'" class="icon" alt="'+write+'" title="'+write+'" border="1"/>';
-            var undo = '<img width=16 height=16 src="ico_undo.gif" onclick="editCancel('+row+')" onmouseover = "this.className =\'icon_hover\'" onmouseout = "this.className=\'icon\'" class="icon" alt="'+undo+'" title="'+undo+'" border="1"/>';
-            cell.innerHTML = edit + undo;
+            cell.innerHTML = getIcon('ico_ok.gif', 'editOk', row, write) + getIcon('ico_undo.gif', 'cancel', row, undo);
         } else {
             cell.innerHTML = '';
         }
@@ -69,10 +106,10 @@ function editRow(row, session, write, undo) {
         var newHTML;
         if (text.indexOf('\n') >= 0) {
             size = 40;
-            newHTML = '<textarea name="$rowName" cols="$size" onkeydown="return editKeyDown($row, this, event)">$t</textarea/>';
+            newHTML = '<textarea name="$rowName" cols="$size" data-row="$row">$t</textarea/>';
         } else {
             size = text.length+5;
-            newHTML = '<input type="text" name="$rowName" value="$t" size="$size" onkeydown="return editKeyDown($row, this, event)" />';
+            newHTML = '<input type="text" name="$rowName" value="$t" size="$size" data-row="$row" />';
         }
         newHTML = newHTML.replace('$rowName', 'r' + row + 'c' + i);
         newHTML = newHTML.replace('$row', row);
@@ -82,16 +119,14 @@ function editRow(row, session, write, undo) {
     }
 }
 
-function deleteRow(row, session, write, undo) {
+function deleteRow(row, write, undo) {
     var table = document.getElementById('editTable');
     var y = row < 0 ? table.rows.length - 1 : row;
     var i;
     for(i=1; i<table.rows.length; i++) {
         var cell = table.rows[i].cells[0];
         if (i == y) {
-            var edit = '<img width=16 height=16 src="ico_remove_ok.gif" onclick="deleteOk('+row+')" onmouseover = "this.className =\'icon_hover\'" onmouseout = "this.className=\'icon\'" class="icon" alt="'+write+'" title="'+write+'" border="1"/>';
-            var undo = '<img width=16 height=16 src="ico_undo.gif" onclick="editCancel('+row+')" onmouseover = "this.className =\'icon_hover\'" onmouseout = "this.className=\'icon\'" class="icon" alt="'+undo+'" title="'+undo+'" border="1"/>';
-            cell.innerHTML = edit + undo;
+            cell.innerHTML = getIcon('ico_remove_ok.gif', 'deleteOk', row, write) + getIcon('ico_undo.gif', 'cancel', row, undo);
         } else {
             cell.innerHTML = '';
         }
@@ -123,20 +158,25 @@ function deleteOk(row) {
     editFinish(row, '2');
 }
 
-function editKeyDown(row, object, event) {
+function editKeyDown(event) {
+    var object = event.target;
+    var row = object.getAttribute('data-row');
+    if (row == null) {
+        return;
+    }
     var key=event.keyCode? event.keyCode : event.charCode;
     if (key == 46 && event.ctrlKey) {
         // ctrl + delete
         object.value = 'null';
-        return false;
+        event.preventDefault();
     } else if (key == 13) {
         if (!event.ctrlKey && !event.shiftKey && !event.altKey) {
             editOk(row);
-            return false;
+            event.preventDefault();
         }
     } else if (key == 27) {
         editCancel(row);
-        return false;
+        event.preventDefault();
     }
 }
 

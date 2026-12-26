@@ -173,7 +173,7 @@ td.login {
     border-style:solid;
 }
 
-.icon_hover {
+.icon:hover {
     border-color:#aca899;
     border-radius: 2px;
     -moz-border-radius: 2px;

@@ -17,24 +17,19 @@ Initial Developer: H2 Group
                 <td class="toolbar">
                     <a href="logout.do?jsessionid=${sessionId}" target="_parent">
                         <img src="icon_disconnect.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.disconnect}"
                             title="${text.toolbar.disconnect}" border="1"/>
                     </a>
                     <img src="icon_line.gif" class="iconLine" alt=""/>
                     <a href="tables.do?jsessionid=${sessionId}" target="h2menu">
                         <img src="icon_refresh.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.refresh}"
                             title="${text.toolbar.refresh}" border="1"/>
                     </a>
                     <img src="icon_line.gif" class="iconLine" alt=""/>
                 </td>
                 <td class="toolbar">
-                    <input type="checkbox" name="autoCommit" value="autoCommit" onclick=
-                        "javascript:parent.h2result.document.location='query.do?jsessionid=${sessionId}&amp;sql=@autocommit_' + (document.header.autoCommit.checked ? 'true' : 'false') + '.';"/>
+                    <input type="checkbox" name="autoCommit" value="autoCommit"/>
                 </td>
                 <td class="toolbar">
                     ${text.toolbar.autoCommit}&nbsp;
@@ -42,15 +37,11 @@ Initial Developer: H2 Group
                 <td class="toolbar">
                     <a href="query.do?jsessionid=${sessionId}&amp;sql=ROLLBACK" target="h2result">
                         <img src="icon_rollback.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.rollback}"
                             title="${text.toolbar.rollback}" border="1"/>
                     </a>
                     <a href="query.do?jsessionid=${sessionId}&amp;sql=COMMIT" target="h2result">
                         <img src="icon_commit.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.commit}"
                             title="${text.toolbar.commit}" border="1"/>
                     </a>
@@ -60,8 +51,7 @@ Initial Developer: H2 Group
                     &nbsp;${text.toolbar.maxRows}:&nbsp;
                 </td>
                 <td class="toolbar">
-                    <select name="rowcount" size="1" onchange=
-                    "javascript:parent.h2result.document.location='query.do?jsessionid=${sessionId}&amp;sql=@maxrows+'+header.rowcount.value+'.';">
+                    <select name="rowcount" size="1">
                     <option value="0">
                             ${text.toolbar.all}
                         </option>
@@ -80,19 +70,15 @@ Initial Developer: H2 Group
                     </select>&nbsp;
                 </td>
                 <td class="toolbar">
-                    <a href="javascript:parent.h2query.submitAll();">
+                    <a href="#" id="run">
                         <img src="icon_run.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.run}"
                             title="${text.toolbar.run}" border="1"/>
                     </a>
                 </td>
                 <td class="toolbar">
-                    <a href="javascript:parent.h2query.submitSelected();">
+                    <a href="#" id="runSelected">
                         <img src="icon_run_selected.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.runSelected}"
                             title="${text.toolbar.runSelected}" border="1"/>
                     </a>
@@ -100,16 +86,12 @@ Initial Developer: H2 Group
                 <td class="toolbar">
                     <a href="query.do?jsessionid=${sessionId}&amp;sql=@cancel." target="h2result">
                         <img src="icon_stop.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.cancelStatement}"
                             title="${text.toolbar.cancelStatement}" border="1"/>
                     </a>
                     <img src="icon_line.gif" class="iconLine" alt=""/>
                     <a href="query.do?jsessionid=${sessionId}&amp;sql=@history." target="h2result">
                         <img src="icon_history.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.toolbar.history}"
                             title="${text.toolbar.history}" border="1"/>
                     </a>
@@ -117,8 +99,7 @@ Initial Developer: H2 Group
                 </td>
                 <td class="toolbar">
                     ${text.toolbar.autoComplete}&nbsp;
-                    <select name="autoComplete" size="1"
-                        onchange="javascript:parent.h2query.setAutoComplete(this.value)">
+                    <select name="autoComplete" size="1">
                         <option selected="selected" value="0">
                             ${text.toolbar.autoComplete.off}
                         </option>
@@ -132,8 +113,7 @@ Initial Developer: H2 Group
                 </td>
                 <td class="toolbar">
                     ${text.toolbar.autoSelect}&nbsp;
-                    <select name="autoSelect" size="1"
-                        onchange="javascript:parent.h2query.setAutoSelect(this.value)">
+                    <select name="autoSelect" size="1">
                         <option value="0">
                             ${text.toolbar.autoSelect.off}
                         </option>
@@ -145,8 +125,6 @@ Initial Developer: H2 Group
                 <td class="toolbar">
                     <a href="help.jsp?jsessionid=${sessionId}" target="h2result">
                         <img src="icon_help.gif"
-                            onmouseover="this.className ='icon_hover'"
-                            onmouseout="this.className ='icon'"
                             class="icon" alt="${text.a.help}"
                             title="${text.a.help}" border="1"/>
                     </a>
@@ -154,9 +132,33 @@ Initial Developer: H2 Group
             </tr>
         </table>
     </form>
-<script type="text/javascript">
+<script type="text/javascript" nonce="${nonce}">
 <!--
-    document.header.autoCommit.checked = '${autoCommit}' != '';
+    var form = document.header;
+    function runCommand(command) {
+        parent.h2result.document.location = 'query.do?jsessionid=${sessionId}&sql=' + command + '.';
+    }
+    form.autoCommit.checked = '${autoCommit}' != '';
+    form.autoCommit.onclick = function() {
+        runCommand('@autocommit_' + (this.checked ? 'true' : 'false'));
+    };
+    form.rowcount.onchange = function() {
+        runCommand('@maxrows+' + this.value);
+    };
+    form.autoComplete.onchange = function() {
+        parent.h2query.setAutoComplete(this.value);
+    };
+    form.autoSelect.onchange = function() {
+        parent.h2query.setAutoSelect(this.value);
+    };
+    document.getElementById('run').onclick = function() {
+        parent.h2query.submitAll();
+        return false;
+    };
+    document.getElementById('runSelected').onclick = function() {
+        parent.h2query.submitSelected();
+        return false;
+    };
 //-->
 </script>
 </body>

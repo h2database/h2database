@@ -9,7 +9,7 @@ Initial Developer: H2 Group
         <meta http-equiv="Content-Type" content="text/html;charset=utf-8" />
         <title>${text.a.title}</title>
         <link rel="stylesheet" type="text/css" href="stylesheet.css" />
-        <script type="text/javascript">
+        <script type="text/javascript" nonce="${nonce}">
 //<!--
 
 var agent=navigator.userAgent.toLowerCase();
@@ -178,7 +178,7 @@ function insertText(s, isTable) {
 function showAutoComplete() {
     if (showAutoCompleteWait==0) {
         showAutoCompleteWait=5;
-        setTimeout('showAutoCompleteNow()', 100);
+        setTimeout(showAutoCompleteNow, 100);
     } else {
         showAutoCompleteWait-=1;
     }
@@ -508,23 +508,52 @@ function doAutoSelect() {
 //-->
 </script>
 </head>
-    <body onresize="sizeTextArea();" onload="sizeTextArea();" style="margin: 0px; padding: 0px;">
-        <form name="h2query" action="javascript:alert('should not be submitting this form');">
+    <body style="margin: 0px; padding: 0px;">
+        <form name="h2query" action="#">
             <span style="white-space:nowrap">
-                <input type="button" class="button" value="${text.toolbar.run}" onclick="javascript:submitAll();sql.focus();return true;" />
-                <input type="button" class="button" value="${text.toolbar.runSelected}" onclick="javascript:submitSelected();sql.focus();return true;" />
-                <input type="button" class="button" value="${text.toolbar.autoComplete}" onclick="javascript:manualAutoComplete();sql.focus();return true;" />
-                <input type="button" class="button" value="${text.toolbar.clear}" onclick="javascript:sql.value='';keyUp();sql.focus();return true;" />
+                <input type="button" class="button" value="${text.toolbar.run}" id="run" />
+                <input type="button" class="button" value="${text.toolbar.runSelected}" id="runSelected" />
+                <input type="button" class="button" value="${text.toolbar.autoComplete}" id="complete" />
+                <input type="button" class="button" value="${text.toolbar.clear}" id="clear" />
                 ${text.toolbar.sqlStatement}:
             </span>
             <div style="display:none">
-                <iframe id="h2iframeTransport" src="" onload="showList(this.contentWindow.document.body.innerHTML);"></iframe>
+                <iframe id="h2iframeTransport" src=""></iframe>
             </div>
-            <textarea id="sql" name="sql" cols="80" rows="5" onkeydown="return keyDown(event)" onkeyup="return keyUp(event)"
-                onfocus="keyUp()" onchange="return keyUp()">${query}</textarea>
+            <textarea id="sql" name="sql" cols="80" rows="5">${query}</textarea>
         </form>
         <form name="h2querysubmit" method="post" action="query.do?jsessionid=${sessionId}" target="h2result" style="display:none">
             <textarea id="sql" name="sql" style="display:none"></textarea>
         </form>
+        <script type="text/javascript" nonce="${nonce}">
+//<!--
+function addButton(id, action) {
+    document.getElementById(id).onclick = function() {
+        action();
+        document.h2query.sql.focus();
+    };
+}
+
+addButton('run', submitAll);
+addButton('runSelected', submitSelected);
+addButton('complete', manualAutoComplete);
+addButton('clear', function() {
+    document.h2query.sql.value = '';
+    keyUp();
+});
+document.h2query.onsubmit = function() {
+    return false;
+};
+document.h2query.sql.onkeydown = keyDown;
+document.h2query.sql.onkeyup = keyUp;
+document.h2query.sql.onfocus = document.h2query.sql.onchange = function() {
+    keyUp();
+};
+document.getElementById('h2iframeTransport').onload = function() {
+    showList(this.contentWindow.document.body.innerHTML);
+};
+window.onload = window.onresize = sizeTextArea;
+//-->
+        </script>
     </body>
 </html>

@@ -655,6 +655,11 @@ public class TableLink extends Table {
         convertRow(session, row);
     }
 
+    @Override
+    public void convertOnUpdateRow(SessionLocal session, Row row) {
+        convertRow(session, row);
+    }
+
     private void convertRow(SessionLocal session, Row row) {
         for (int i = 0; i < columns.length; i++) {
             Value value = row.getValue(i);

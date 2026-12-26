@@ -91,6 +91,9 @@ public final class ArrayConstructorByQuery extends Expression {
 
     @Override
     public boolean isEverything(ExpressionVisitor visitor) {
+        if (visitor.getType() == ExpressionVisitor.NO_SUBQUERY_OR_DOMAIN_CAST) {
+            return false;
+        }
         return query.isEverything(visitor);
     }
 

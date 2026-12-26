@@ -143,10 +143,21 @@ public final class ExpressionVisitor {
     public static final int DECREMENT_QUERY_LEVEL = 11;
 
     /**
+     * Does the expression contain neither subqueries nor casts to domains?
+     */
+    public static final int NO_SUBQUERY_OR_DOMAIN_CAST = 12;
+
+    /**
      * The visitor singleton for the type QUERY_COMPARABLE.
      */
     public static final ExpressionVisitor QUERY_COMPARABLE_VISITOR =
             new ExpressionVisitor(QUERY_COMPARABLE);
+
+    /**
+     * The visitor singleton for the type NO_SUBQUERY_OR_DOMAIN_CAST.
+     */
+    public static final ExpressionVisitor NO_SUBQUERY_OR_DOMAIN_CAST_VISITOR =
+            new ExpressionVisitor(NO_SUBQUERY_OR_DOMAIN_CAST);
 
     private final int type;
     private final int queryLevel;

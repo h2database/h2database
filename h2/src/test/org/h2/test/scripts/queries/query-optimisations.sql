@@ -423,3 +423,33 @@ SELECT D FROM TEST WHERE A = 0 AND B IN (30, 10, 20) ORDER BY A DESC, B DESC;
 
 DROP TABLE TEST;
 > ok
+
+-- Issue #4691: a global condition must not be pushed into a query with its own
+-- OFFSET or FETCH limit, otherwise the limit selects different rows
+SELECT * FROM (SELECT 1 AS X UNION ALL SELECT 3 ORDER BY X LIMIT 1) U WHERE X = 3;
+> X
+> -
+> rows: 0
+
+SELECT * FROM (SELECT 1 AS X UNION ALL SELECT 3 ORDER BY X OFFSET 1) U WHERE X = 3;
+> X
+> -
+> 3
+> rows: 1
+
+SELECT * FROM (SELECT 1 AS X UNION ALL SELECT 3 ORDER BY X LIMIT 1) U WHERE X IN (3, 4);
+> X
+> -
+> rows: 0
+
+CREATE TABLE TEST(ID INT) AS VALUES 1, 2, 3;
+> ok
+
+SELECT COUNT(U.X) FROM TEST LEFT JOIN (SELECT 1 AS X UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY X LIMIT 1) U ON U.X = TEST.ID;
+> COUNT(U.X)
+> ----------
+> 1
+> rows: 1
+
+DROP TABLE TEST;
+> ok

@@ -50,6 +50,8 @@ public class TestTransaction extends TestDb {
         testForUpdate4();
         testUpdate();
         testMergeUsing();
+        testMergeUsingLocks();
+        testMergeUsingRecheck();
         testDelete();
         testSetTransaction();
         testReferential();
@@ -446,6 +448,68 @@ public class TestTransaction extends TestDb {
         assertEquals(count * 2, sum + r[0]);
         conn2.close();
         conn1.close();
+    }
+
+    private void testMergeUsingLocks() throws SQLException {
+        deleteDb("transaction");
+        Connection conn1 = getConnection("transaction");
+        conn1.setAutoCommit(false);
+        Connection conn2 = getConnection("transaction");
+        conn2.setAutoCommit(false);
+        Statement stat1 = conn1.createStatement();
+        Statement stat2 = conn2.createStatement();
+        stat1.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, V INT) AS VALUES (1, 1), (2, 2), (3, 3)");
+        conn1.commit();
+        assertEquals(1, stat1.executeUpdate("MERGE INTO TEST T USING (VALUES 1, 2) S(ID) ON T.ID = S.ID"
+                + " WHEN MATCHED AND T.V = 2 THEN UPDATE SET V = 20"));
+        assertEquals(1, stat2.executeUpdate("UPDATE TEST SET V = 10 WHERE ID = 1"));
+        assertThrows(ErrorCode.LOCK_TIMEOUT_1, stat2).executeUpdate("UPDATE TEST SET V = 30 WHERE ID = 2");
+        conn1.commit();
+        conn2.commit();
+        assertEquals(1, stat1.executeUpdate("MERGE INTO TEST T USING (VALUES 1, 4) S(ID) ON T.ID = S.ID"
+                + " WHEN NOT MATCHED THEN INSERT VALUES (S.ID, 4)"));
+        assertEquals(1, stat2.executeUpdate("UPDATE TEST SET V = 11 WHERE ID = 1"));
+        conn2.close();
+        conn1.close();
+    }
+
+    private void testMergeUsingRecheck() throws Exception {
+        // Exclude some configurations to avoid spending too much time in sleep()
+        if (config.networked || config.cipher != null) {
+            return;
+        }
+        deleteDb("transaction");
+        Connection conn1 = getConnection("transaction");
+        Connection conn2 = getConnection("transaction");
+        Statement stat1 = conn1.createStatement();
+        stat1.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, V INT) AS VALUES (1, 1)");
+        conn1.setAutoCommit(false);
+        conn2.createStatement().execute("SET LOCK_TIMEOUT 2000");
+        stat1.execute("UPDATE TEST SET V = 2 WHERE ID = 1");
+        final PreparedStatement prep2 = conn2.prepareStatement("MERGE INTO TEST T USING (VALUES 1) S(ID)"
+                + " ON T.ID = S.ID WHEN MATCHED AND T.V = 1 THEN UPDATE SET V = 10"
+                + " WHEN MATCHED AND T.V = 2 THEN UPDATE SET V = 20");
+        final Exception[] ex = new Exception[1];
+        Thread t = new Thread() {
+            @Override
+            public void run() {
+                try {
+                    prep2.executeUpdate();
+                } catch (SQLException e) {
+                    ex[0] = e;
+                }
+            }
+        };
+        t.start();
+        Thread.sleep(500);
+        conn1.commit();
+        t.join();
+        if (ex[0] != null) {
+            throw ex[0];
+        }
+        assertSingleValue(stat1, "SELECT V FROM TEST", 20);
+        conn1.close();
+        conn2.close();
     }
 
     private void testDelete() throws Exception {

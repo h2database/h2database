@@ -101,7 +101,7 @@ public final class MergeUsing extends DataChangeStatement {
                     Row backupTarget = targetTableFilter.get();
                     sourceTableFilter.set(missedSource);
                     targetTableFilter.set(table.getNullRow());
-                    countUpdatedRows += merge(true, deltaChangeCollector, deltaChangeCollectionMode);
+                    countUpdatedRows += merge(findWhen(true), deltaChangeCollector, deltaChangeCollectionMode);
                     sourceTableFilter.set(source);
                     targetTableFilter.set(backupTarget);
                     count++;
@@ -110,9 +110,15 @@ public final class MergeUsing extends DataChangeStatement {
             }
             setCurrentRowNumber(count + 1);
             boolean nullRow = targetTableFilter.isNullRow();
+            When w = findWhen(nullRow);
             if (!nullRow) {
-                Row targetRow = lockAndRecheckCondition(targetTableFilter, onCondition);
+                Row row = targetTableFilter.get();
+                // Like UPDATE and DELETE, lock only the rows that an action applies to
+                Row targetRow = w != null ? lockAndRecheckCondition(targetTableFilter, onCondition) : row;
                 if (targetRow != null) {
+                    if (targetRow != row) {
+                        w = findWhen(false);
+                    }
                     if (hasRowId) {
                         long targetRowId = targetRow.getKey();
                         if (!targetRowidsRemembered.add(targetRowId)) {
@@ -131,14 +137,14 @@ public final class MergeUsing extends DataChangeStatement {
                     continue;
                 }
             }
-            countUpdatedRows += merge(nullRow, deltaChangeCollector, deltaChangeCollectionMode);
+            countUpdatedRows += merge(w, deltaChangeCollector, deltaChangeCollectionMode);
             count++;
             previousSource = source;
         }
         if (missedSource != null) {
             sourceTableFilter.set(missedSource);
             targetTableFilter.set(table.getNullRow());
-            countUpdatedRows += merge(true, deltaChangeCollector, deltaChangeCollectionMode);
+            countUpdatedRows += merge(findWhen(true), deltaChangeCollector, deltaChangeCollectionMode);
         }
         targetRowidsRemembered.clear();
         affectedTargetRowsBefore.clear();
@@ -146,7 +152,7 @@ public final class MergeUsing extends DataChangeStatement {
         return countUpdatedRows;
     }
 
-    private int merge(boolean nullRow, ResultTarget deltaChangeCollector, ResultOption deltaChangeCollectionMode) {
+    private When findWhen(boolean nullRow) {
         if (nullRow) {
             // A source row without a match may still match a target row that
             // this statement has already deleted or updated in a way that
@@ -157,12 +163,19 @@ public final class MergeUsing extends DataChangeStatement {
             if (w.getClass() == WhenNotMatched.class == nullRow) {
                 Expression condition = w.andCondition;
                 if (condition == null || condition.getBooleanValue(session)) {
-                    w.merge(session, deltaChangeCollector, deltaChangeCollectionMode);
-                    return 1;
+                    return w;
                 }
             }
         }
-        return 0;
+        return null;
+    }
+
+    private int merge(When w, ResultTarget deltaChangeCollector, ResultOption deltaChangeCollectionMode) {
+        if (w == null) {
+            return 0;
+        }
+        w.merge(session, deltaChangeCollector, deltaChangeCollectionMode);
+        return 1;
     }
 
     private void checkNotMatchedAgainstAffected() {

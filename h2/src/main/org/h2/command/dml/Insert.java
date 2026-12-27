@@ -5,6 +5,7 @@
  */
 package org.h2.command.dml;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map.Entry;
@@ -173,7 +174,7 @@ public final class Insert extends CommandWithValues implements ResultTarget {
                     try {
                         table.addRow(session, newRow);
                     } catch (DbException de) {
-                        if (handleOnDuplicate(de, null)) {
+                        if (handleOnDuplicate(de, null, newRow)) {
                             // MySQL returns 2 for updated row
                             // TODO: detect no-op change
                             rowNumber++;
@@ -199,10 +200,11 @@ public final class Insert extends CommandWithValues implements ResultTarget {
                 try (ResultInterface rows = query.query(0)) {
                     while (rows.next()) {
                         Value[] r = rows.currentRow();
+                        Row newRow = table.getTemplateRow();
                         try {
-                            addRow(r);
+                            addRow(newRow, r);
                         } catch (DbException de) {
-                            if (handleOnDuplicate(de, r)) {
+                            if (handleOnDuplicate(de, r, newRow)) {
                                 // MySQL returns 2 for updated row
                                 // TODO: detect no-op change
                                 rowNumber++;
@@ -221,7 +223,10 @@ public final class Insert extends CommandWithValues implements ResultTarget {
 
     @Override
     public void addRow(Value... values) {
-        Row newRow = table.getTemplateRow();
+        addRow(table.getTemplateRow(), values);
+    }
+
+    private void addRow(Row newRow, Value[] values) {
         setCurrentRowNumber(++rowNumber);
         for (int j = 0, len = columns.length; j < len; j++) {
             newRow.setValue(columns[j].getColumnId(), values[j]);
@@ -335,9 +340,10 @@ public final class Insert extends CommandWithValues implements ResultTarget {
     /**
      * @param de duplicate key exception
      * @param currentRow current row values (optional)
+     * @param newRow the converted row that was not inserted
      * @return {@code true} if row was updated, {@code false} if row was ignored
      */
-    private boolean handleOnDuplicate(DbException de, Value[] currentRow) {
+    private boolean handleOnDuplicate(DbException de, Value[] currentRow, Row newRow) {
         if (de.getErrorCode() != ErrorCode.DUPLICATE_KEY_1) {
             throw de;
         }
@@ -349,14 +355,12 @@ public final class Insert extends CommandWithValues implements ResultTarget {
         }
 
         int columnCount = columns.length;
-        Expression[] row = (currentRow == null) ? valuesExpressionList.get((int) getCurrentRowNumber() - 1)
-                : new Expression[columnCount];
+        Expression[] row = currentRow == null ? valuesExpressionList.get((int) getCurrentRowNumber() - 1) : null;
         onDuplicateKeyRow = new Value[table.getColumns().length];
         for (int i = 0; i < columnCount; i++) {
             Value value;
             if (currentRow != null) {
                 value = currentRow[i];
-                row[i] = ValueExpression.get(value);
             } else {
                 value = row[i].getValue(session);
             }
@@ -380,9 +384,10 @@ public final class Insert extends CommandWithValues implements ResultTarget {
             throw DbException.getUnsupportedException(
                     "Unable to apply ON DUPLICATE KEY UPDATE, no index found!");
         }
-        prepareUpdateCondition(foundIndex, row).getUnenclosedSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
+        prepareUpdateCondition(foundIndex, newRow).getUnenclosedSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
         String sql = builder.toString();
-        Update command = (Update) session.prepare(sql);
+        // key values are added as literals, ALLOW_LITERALS was already checked for this command
+        Update command = (Update) session.prepare(sql, false, true, null);
         command.setOnDuplicateKeyInsert(this);
         for (Parameter param : command.getParameters()) {
             Parameter insertParam = parameters.get(param.getIndex());
@@ -393,7 +398,7 @@ public final class Insert extends CommandWithValues implements ResultTarget {
         return result;
     }
 
-    private Expression prepareUpdateCondition(Index foundIndex, Expression[] row) {
+    private Expression prepareUpdateCondition(Index foundIndex, Row row) {
         // MVPrimaryIndex is playing fast and loose with it's implementation of
         // the Index interface.
         // It returns all of the columns in the table when we call
@@ -406,24 +411,17 @@ public final class Insert extends CommandWithValues implements ResultTarget {
             indexedColumns = new Column[] { foundMV.getIndexColumns()[foundMV
                     .getMainIndexColumn()].column };
         } else {
-            indexedColumns = foundIndex.getColumns();
+            indexedColumns = Arrays.copyOf(foundIndex.getColumns(), foundIndex.getUniqueColumnCount());
         }
 
         Expression condition = null;
         for (Column column : indexedColumns) {
             ExpressionColumn expr = new ExpressionColumn(getDatabase(),
                     table.getSchema().getName(), table.getName(), column.getName());
-            for (int i = 0; i < columns.length; i++) {
-                if (expr.getColumnName(session, i).equals(columns[i].getName())) {
-                    if (condition == null) {
-                        condition = new Comparison(Comparison.EQUAL, expr, row[i], false);
-                    } else {
-                        condition = new ConditionAndOr(ConditionAndOr.AND, condition,
-                                new Comparison(Comparison.EQUAL, expr, row[i], false));
-                    }
-                    break;
-                }
-            }
+            Expression comparison = new Comparison(Comparison.EQUAL_NULL_SAFE, expr,
+                    ValueExpression.get(row.getValue(column.getColumnId())), false);
+            condition = condition == null ? comparison
+                    : new ConditionAndOr(ConditionAndOr.AND, condition, comparison);
         }
         return condition;
     }

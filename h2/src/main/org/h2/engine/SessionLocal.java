@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -190,6 +190,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private SmallLRUCache<String, Command> queryCache;
     private long modificationMetaID = -1;
     private int createViewLevel;
+    private int nonAdminViewLevel;
     private volatile SmallLRUCache<Object, QueryExpressionIndex> viewIndexCache;
     private HashMap<Object, QueryExpressionIndex> derivedTableIndexCache;
     private boolean lazyQueryExecution;
@@ -298,6 +299,34 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
 
     public boolean isParsingCreateView() {
         return createViewLevel != 0;
+    }
+
+    /**
+     * This method is called before and after compiling the query of a view
+     * whose owner is not an admin and may be called recursively.
+     *
+     * @param compiling
+     *            {@code true} before compiling the query, {@code false} after
+     *            it
+     */
+    public void setCompilingNonAdminView(boolean compiling) {
+        nonAdminViewLevel += compiling ? 1 : -1;
+    }
+
+    /**
+     * Check that a function reserved for admins may be used in the statement
+     * being prepared. The user must be an admin, and the statement must not be
+     * the query of a view owned by a non-admin, because such a query is also
+     * compiled by the system session when the database is opened and runs with
+     * the rights of whoever reads the view.
+     *
+     * @throws DbException if the function may not be used
+     */
+    public void checkAdminFunction() {
+        user.checkAdmin();
+        if (nonAdminViewLevel != 0) {
+            throw DbException.get(ErrorCode.ADMIN_RIGHTS_REQUIRED);
+        }
     }
 
     @Override
@@ -468,6 +497,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public void removeLocalTempTableIndex(Index index) {
         if (localTempTableIndexes != null) {
             localTempTableIndexes.remove(index.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 index.removeChildrenAndResources(this);
             }
@@ -525,6 +561,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     void removeLocalTempTableConstraint(Constraint constraint) {
         if (localTempTableConstraints != null) {
             localTempTableConstraints.remove(constraint.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 constraint.removeChildrenAndResources(this);
             }
@@ -739,14 +782,21 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             HashSet<Table> tablesToAnalyzeLocal = tablesToAnalyze;
             tablesToAnalyze = null;
             int rowCount = getDatabase().getSettings().analyzeSample / 10;
-            for (Table table : tablesToAnalyzeLocal) {
-                Analyze.analyzeTable(this, table, rowCount, false);
+            try {
+                for (Table table : tablesToAnalyzeLocal) {
+                    Analyze.analyzeTable(this, table, rowCount, false);
+                }
+                // table analysis opens a new transaction(s),
+                // so we need to commit afterward whatever leftovers might be
+                commit(true);
+            } catch (Throwable t) {
+                // failure is ignored, since it is an optional operation
+                getTrace().error(t, "Error analyzing tables");
+                rollback();
+            } finally {
+                // analyze can lock the meta
+                getDatabase().unlockMeta(this);
             }
-            // analyze can lock the meta
-            getDatabase().unlockMeta(this);
-            // table analysis opens a new transaction(s),
-            // so we need to commit afterward whatever leftovers might be
-            commit(true);
         }
     }
 
@@ -966,8 +1016,38 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     }
 
     /**
+     * Keep the lock on the table across commits that nested statements
+     * perform. The table is removed from the list of locked tables without
+     * releasing the actual lock, so a commit issued by a nested statement of
+     * a DDL command does not release it. The caller must restore the table
+     * with {@link #restoreTableLock(Table)} before the current command
+     * finishes, but only if this method returned {@code true}.
+     *
+     * @param table the table whose lock should be kept
+     * @return whether the lock was registered and is kept
+     */
+    public boolean keepTableLock(Table table) {
+        return locks.remove(table);
+    }
+
+    /**
+     * Restore the lock on the table that was kept by
+     * {@link #keepTableLock(Table)}. The table is added to the list of locked
+     * tables again, so the next commit or rollback releases it.
+     *
+     * @param table the table whose lock should be restored
+     */
+    public void restoreTableLock(Table table) {
+        if (!locks.contains(table)) {
+            locks.add(table);
+        }
+    }
+
+    /**
      * Checks if table was updated within current transaction.
+     *
      * @param table to check
+     * @return whether the table was updated within current transaction
      */
     public boolean isUpdatedInCurrentTransaction(Table table) {
         return updates.contains(table);
@@ -1709,6 +1789,24 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                 maps.add(((MVIndex) index).getMVMap());
             }
         }
+    }
+
+    /**
+     * Execute a referential action without changing the enclosing statement's
+     * snapshot or savepoint.
+     *
+     * @param prepared the referential action
+     */
+    public void executeReferentialAction(Prepared prepared) {
+        HashSet<DbObject> dependencies = new HashSet<>();
+        prepared.collectDependencies(dependencies);
+        HashSet<MVMap<Object, VersionedValue<Object>>> maps = new HashSet<>();
+        for (DbObject dependency : dependencies) {
+            if (dependency instanceof MVTable) {
+                addTableToDependencies((MVTable) dependency, maps);
+            }
+        }
+        getTransaction().executeWithStatementSnapshot(maps, prepared::update);
     }
 
     private static void addTableToDependencies(MVTable table, HashSet<MVMap<Object,VersionedValue<Object>>> maps,

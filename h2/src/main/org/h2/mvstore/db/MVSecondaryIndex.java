@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -7,7 +7,6 @@ package org.h2.mvstore.db;
 
 import java.util.Iterator;
 import java.util.List;
-import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Queue;
 import org.h2.api.ErrorCode;
@@ -29,8 +28,10 @@ import org.h2.result.Row;
 import org.h2.result.RowFactory;
 import org.h2.result.SearchRow;
 import org.h2.result.SortOrder;
+import org.h2.table.Column;
 import org.h2.table.IndexColumn;
 import org.h2.table.TableFilter;
+import org.h2.value.CompareMode;
 import org.h2.value.Value;
 import org.h2.value.ValueNull;
 import org.h2.value.VersionedValue;
@@ -46,10 +47,27 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
     private final MVTable                         mvTable;
     private final TransactionMap<SearchRow,Value> dataMap;
 
+    /**
+     * Whether index keys may contain representations from an earlier row version.
+     */
+    private final boolean readRowValues;
+
     public MVSecondaryIndex(Database db, MVTable table, int id, String indexName,
                 IndexColumn[] columns, int uniqueColumnCount, IndexType indexType) {
         super(table, id, indexName, columns, uniqueColumnCount, indexType);
         this.mvTable = table;
+        boolean readRowValues = false;
+        for (Column column : this.columns) {
+            int type = column.getType().getValueType();
+            // CHAR padding can change with SET MODE after the index was created.
+            if (!org.h2.value.DataType.hasTotalOrdering(type)
+                    && !(type == Value.VARCHAR
+                            && CompareMode.OFF.equals(database.getCompareMode().getName()))) {
+                readRowValues = true;
+                break;
+            }
+        }
+        this.readRowValues = readRowValues;
         if (!database.isStarting()) {
             checkIndexColumnTypes(columns);
         }
@@ -257,7 +275,7 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
     private Cursor find(SessionLocal session, SearchRow first, boolean bigger, SearchRow last, boolean reverse) {
         SearchRow min = convertToKey(first, bigger ^ reverse);
         SearchRow max = convertToKey(last, !reverse);
-        return new MVStoreCursor(session, getMap(session).keyIterator(min, max, reverse), mvTable);
+        return new MVStoreCursor(session, getMap(session).keyIterator(min, max, reverse), this);
     }
 
     private SearchRow convertToKey(SearchRow r, Boolean minMax) {
@@ -276,6 +294,13 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
     @Override
     public MVTable getTable() {
         return mvTable;
+    }
+
+    @Override
+    public boolean canGetColumnValue(Column column) {
+        // Keys are not versioned. An equivalent key may retain a representation
+        // from an earlier row version, so read these values from the primary index.
+        return !readRowValues;
     }
 
     @Override
@@ -351,8 +376,8 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
     }
 
     @Override
-    public Cursor findNext(SessionLocal session, SearchRow higherThan, SearchRow last) {
-        return find(session, higherThan, true, last, false);
+    public Cursor findNext(SessionLocal session, SearchRow higherThan, SearchRow last, boolean reverse) {
+        return find(session, higherThan, true, last, reverse);
     }
 
     /**
@@ -382,19 +407,21 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
         private final SessionLocal             session;
         private final TMIterator<SearchRow, Value, SearchRow> it;
         private final MVTable             mvTable;
+        private final boolean             readRowValues;
         private       SearchRow           current;
         private       Row                 row;
 
-        MVStoreCursor(SessionLocal session, TMIterator<SearchRow, Value, SearchRow> it, MVTable mvTable) {
+        MVStoreCursor(SessionLocal session, TMIterator<SearchRow, Value, SearchRow> it, MVSecondaryIndex index) {
             this.session = session;
             this.it = it;
-            this.mvTable = mvTable;
+            this.mvTable = index.mvTable;
+            this.readRowValues = index.readRowValues;
         }
 
         @Override
         public Row get() {
             if (row == null) {
-                SearchRow r = getSearchRow();
+                SearchRow r = current;
                 if (r != null) {
                     row = mvTable.getRow(session, r.getKey());
                 }
@@ -404,7 +431,7 @@ public final class MVSecondaryIndex extends MVIndex<SearchRow, Value> {
 
         @Override
         public SearchRow getSearchRow() {
-            return current;
+            return readRowValues ? get() : current;
         }
 
         @Override

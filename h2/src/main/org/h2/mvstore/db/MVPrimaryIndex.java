@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -118,8 +118,10 @@ public final class MVPrimaryIndex extends MVIndex<Long, SearchRow> {
                     // committed
                     errorCode = ErrorCode.DUPLICATE_KEY_1;
                 }
-                DbException e = DbException.get(errorCode,
-                        getDuplicatePrimaryKeyMessage(mainIndexColumn).append(' ').append(old).toString());
+                // Report only the key, the current user may have no SELECT
+                // right on the existing row
+                DbException e = DbException.get(errorCode, getDuplicatePrimaryKeyMessage(mainIndexColumn)
+                        .append(" VALUES (").append(rowKey).append(')').toString());
                 e.setSource(this);
                 throw e;
             }

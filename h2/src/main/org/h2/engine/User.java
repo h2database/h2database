@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -13,11 +13,7 @@ import org.h2.message.DbException;
 import org.h2.message.Trace;
 import org.h2.schema.Schema;
 import org.h2.security.SHA256;
-import org.h2.table.DualTable;
-import org.h2.table.MetaTable;
-import org.h2.table.RangeTable;
 import org.h2.table.Table;
-import org.h2.table.TableType;
 import org.h2.util.MathUtils;
 import org.h2.util.StringUtils;
 import org.h2.util.Utils;
@@ -67,8 +63,7 @@ public final class User extends RightOwner {
             if (userPasswordHash.length == 0) {
                 salt = passwordHash = userPasswordHash;
             } else {
-                salt = new byte[Constants.SALT_LEN];
-                MathUtils.randomBytes(salt);
+                salt = MathUtils.secureRandomBytes(Constants.SALT_LEN);
                 passwordHash = SHA256.getHashWithSalt(userPasswordHash, salt);
             }
         }
@@ -206,24 +201,7 @@ public final class User extends RightOwner {
         if (admin) {
             return true;
         }
-        Role publicRole = database.getPublicRole();
-        if (publicRole.isTableRightGrantedRecursive(table, rightMask)) {
-            return true;
-        }
-        if (table instanceof MetaTable || table instanceof DualTable || table instanceof RangeTable) {
-            // everybody has access to the metadata information
-            return true;
-        }
-        TableType tableType = table.getTableType();
-        if (tableType == null) {
-            // derived or function table
-            return true;
-        }
-        if (table.isTemporary() && !table.isGlobalTemporary()) {
-            // the owner has all rights on local temporary tables
-            return true;
-        }
-        return isTableRightGrantedRecursive(table, rightMask);
+        return isTableRightGranted(table, rightMask);
     }
 
     @Override

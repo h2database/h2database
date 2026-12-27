@@ -1,9 +1,11 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
 package org.h2.expression;
+
+import java.util.LinkedHashMap;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
@@ -50,6 +52,13 @@ public final class ExpressionColumn extends Expression {
     private ColumnResolver columnResolver;
     private int queryLevel;
     private Column column;
+
+    /**
+     * Whether this column reference was resolved through the name of the
+     * table behind a synonym instead of the exposed name of the table
+     * reference.
+     */
+    private boolean mappedToSynonymTarget;
 
     /**
      * Creates a new column reference for metadata of queries; should not be
@@ -131,11 +140,31 @@ public final class ExpressionColumn extends Expression {
 
     @Override
     public StringBuilder getUnenclosedSQL(StringBuilder builder, int sqlFlags) {
-        if (schemaName != null) {
-            ParserUtil.quoteIdentifier(builder, schemaName, sqlFlags).append('.');
-        }
-        if (tableAlias != null) {
+        TableFilter filter;
+        if (tableAlias != null && columnResolver instanceof TableFilter
+                && (filter = (TableFilter) columnResolver).getSynonym() != null) {
+            /*
+             * The table reference is written as "table AS synonym" in the
+             * regenerated SQL, so the qualifier must be the synonym name.
+             */
+            ParserUtil.quoteIdentifier(builder, filter.getTableAlias(), sqlFlags).append('.');
+        } else if (tableAlias != null) {
+            if (schemaName != null) {
+                ParserUtil.quoteIdentifier(builder, schemaName, sqlFlags).append('.');
+            }
             ParserUtil.quoteIdentifier(builder, tableAlias, sqlFlags).append('.');
+        } else if (column != null && isCommonJoinColumn()) {
+            /*
+             * An unqualified reference to a common column of NATURAL JOIN or
+             * JOIN ... USING. The regenerated SQL may not preserve the common
+             * column information (the join specification can be rewritten into
+             * a plain condition), so the reference must be qualified to stay
+             * unambiguous when it is parsed again.
+             */
+            String alias = columnResolver.getTableAlias();
+            if (alias != null) {
+                ParserUtil.quoteIdentifier(builder, alias, sqlFlags).append('.');
+            }
         }
         if (column != null) {
             if (columnResolver != null && columnResolver.hasDerivedColumnList()) {
@@ -144,6 +173,15 @@ public final class ExpressionColumn extends Expression {
                 column.getSQL(builder, sqlFlags);
             }
         } else if (rowId) {
+            builder.append(columnName);
+        } else if (!quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
+                StringUtils.toUpperEnglish(columnName), -1) != null) {
+            /*
+             * An unresolved bare reference to a compatibility datetime
+             * function such as SYSDATE must be written unquoted, otherwise
+             * it is read back as a quoted column name and cannot be
+             * resolved to the function any more.
+             */
             builder.append(columnName);
         } else {
             ParserUtil.quoteIdentifier(builder, columnName, sqlFlags);
@@ -155,44 +193,104 @@ public final class ExpressionColumn extends Expression {
         return columnResolver == null ? null : columnResolver.getTableFilter();
     }
 
+    /**
+     * Check whether this expression was resolved as a common column of a
+     * NATURAL JOIN or JOIN ... USING.
+     *
+     * @return whether this is a common join column
+     */
+    private boolean isCommonJoinColumn() {
+        if (columnResolver != null) {
+            TableFilter tableFilter = columnResolver.getTableFilter();
+            if (tableFilter != null) {
+                if (tableFilter.isCommonJoinColumnToExclude(column)) {
+                    return true;
+                }
+                LinkedHashMap<Column, Column> commonJoinColumns = tableFilter.getCommonJoinColumns();
+                return commonJoinColumns != null && commonJoinColumns.containsKey(column);
+            }
+        }
+        return false;
+    }
+
     @Override
     public void mapColumns(ColumnResolver resolver, int level, int state) {
-        if (tableAlias != null && !database.equalsIdentifiers(tableAlias, resolver.getTableAlias())) {
-            return;
-        }
-        if (schemaName != null && !database.equalsIdentifiers(schemaName, resolver.getSchemaName())) {
-            return;
+        boolean toSynonymTarget = false;
+        if (tableAlias != null && !database.equalsIdentifiers(tableAlias, resolver.getTableAlias())
+                || schemaName != null && !database.equalsIdentifiers(schemaName, resolver.getSchemaName())) {
+            if (tableAlias == null || !(resolver instanceof TableFilter)
+                    || !((TableFilter) resolver).isSynonymTarget(database, schemaName, tableAlias)) {
+                return;
+            }
+            toSynonymTarget = true;
         }
         if (rowId) {
             Column col = resolver.getRowIdColumn();
             if (col != null) {
-                mapColumn(resolver, col, level);
+                mapColumn(resolver, col, level, toSynonymTarget);
             }
             return;
         }
         Column col = resolver.findColumn(columnName);
         if (col != null) {
-            mapColumn(resolver, col, level);
+            if (tableAlias == null) {
+                TableFilter tableFilter = resolver.getTableFilter();
+                if (tableFilter != null) {
+                    if (tableFilter.isCommonJoinColumnToExclude(col)) {
+                        /*
+                         * A right-side operand column of NATURAL JOIN or JOIN
+                         * ... USING. An unqualified name references the common
+                         * column, which is resolved via the left-side filter,
+                         * so this column must not participate in resolution to
+                         * avoid a false ambiguity.
+                         */
+                        return;
+                    }
+                    LinkedHashMap<Column, Column> commonJoinColumns = tableFilter.getCommonJoinColumns();
+                    if (commonJoinColumns != null) {
+                        Column replacement = commonJoinColumns.get(col);
+                        if (replacement != null && replacement != col) {
+                            /*
+                             * A common column of a converted RIGHT JOIN. The
+                             * value of the common column comes from the
+                             * replacement (right-side) filter.
+                             */
+                            mapColumn(tableFilter.getCommonJoinColumnsFilter(col), replacement, level,
+                                    toSynonymTarget);
+                            return;
+                        }
+                    }
+                }
+            }
+            mapColumn(resolver, col, level, toSynonymTarget);
             return;
         }
         Column[] columns = resolver.getSystemColumns();
         for (int i = 0; columns != null && i < columns.length; i++) {
             col = columns[i];
             if (database.equalsIdentifiers(columnName, col.getName())) {
-                mapColumn(resolver, col, level);
+                mapColumn(resolver, col, level, toSynonymTarget);
                 return;
             }
         }
     }
 
-    private void mapColumn(ColumnResolver resolver, Column col, int level) {
+    private void mapColumn(ColumnResolver resolver, Column col, int level, boolean toSynonymTarget) {
         if (this.columnResolver == null) {
             queryLevel = level;
             column = col;
             this.columnResolver = resolver;
+            mappedToSynonymTarget = toSynonymTarget;
         } else if (queryLevel == level && this.columnResolver != resolver) {
             if (resolver instanceof SelectListColumnResolver) {
                 // ignore - already mapped, that's ok
+            } else if (toSynonymTarget != mappedToSynonymTarget) {
+                // a reference through the exposed name takes precedence
+                if (mappedToSynonymTarget) {
+                    column = col;
+                    this.columnResolver = resolver;
+                    mappedToSynonymTarget = false;
+                }
             } else {
                 throw DbException.get(ErrorCode.AMBIGUOUS_COLUMN_NAME_1, columnName);
             }
@@ -385,7 +483,9 @@ public final class ExpressionColumn extends Expression {
             }
             return getTableFilter().isEvaluatable();
         case ExpressionVisitor.SET_MAX_DATA_MODIFICATION_ID:
-            visitor.addDataModificationId(column.getTable().getMaxDataModificationId());
+            if (column != null) {
+                visitor.addDataModificationId(column.getTable().getMaxDataModificationId());
+            }
             return true;
         case ExpressionVisitor.NOT_FROM_RESOLVER:
             return columnResolver != visitor.getResolver();

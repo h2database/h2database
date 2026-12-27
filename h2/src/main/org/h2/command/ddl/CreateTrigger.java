@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -88,14 +88,6 @@ public class CreateTrigger extends SchemaCommand {
     public long update() {
         session.getUser().checkAdmin();
         Database db = getDatabase();
-        if (getSchema().findTrigger(triggerName) != null) {
-            if (ifNotExists) {
-                return 0;
-            }
-            throw DbException.get(
-                    ErrorCode.TRIGGER_ALREADY_EXISTS_1,
-                    triggerName);
-        }
         if ((typeMask & Trigger.SELECT) != 0) {
             if (rowBased) {
                 throw DbException.get(ErrorCode.INVALID_TRIGGER_FLAGS_1, "SELECT + FOR EACH ROW");
@@ -123,6 +115,23 @@ public class CreateTrigger extends SchemaCommand {
             trigger.setTriggerClassName(triggerClassName, force);
         } else {
             trigger.setTriggerSource(triggerSource, force);
+        }
+        // Take the exclusive metadata lock only now, after the trigger class
+        // is initialized (the initialization may run SQL statements), and
+        // keep it over the existence check and the insert, like CreateTable
+        // does with its metadata lock, so that a concurrent CREATE TRIGGER
+        // waits before its own check instead of winning between this check
+        // and the insert. Otherwise a trigger created in between would cause
+        // the internal error "object already exists" instead of the no-op
+        // that IF NOT EXISTS promises.
+        db.lockMeta(session);
+        if (getSchema().findTrigger(triggerName) != null) {
+            if (ifNotExists) {
+                return 0;
+            }
+            throw DbException.get(
+                    ErrorCode.TRIGGER_ALREADY_EXISTS_1,
+                    triggerName);
         }
         db.addSchemaObject(session, trigger);
         table.addTrigger(trigger);

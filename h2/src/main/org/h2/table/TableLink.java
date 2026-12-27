@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -16,9 +16,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.h2.api.ErrorCode;
-import org.h2.command.Prepared;
 import org.h2.engine.NullsDistinct;
 import org.h2.engine.SessionLocal;
 import org.h2.index.Index;
@@ -55,7 +55,7 @@ public class TableLink extends Table {
     private String driver, url, user, password, originalTable, qualifiedTableName;
     private TableLinkConnection conn;
     private HashMap<String, PreparedStatement> preparedMap = new HashMap<>();
-    private final ArrayList<Index> indexes = Utils.newSmallArrayList();
+    private final List<Index> indexes = new CopyOnWriteArrayList<>();
     private final boolean emitUpdates;
     private LinkedIndex linkedIndex;
     private DbException connectException;
@@ -156,7 +156,7 @@ public class TableLink extends Table {
                     int scale = rs.getInt("DECIMAL_DIGITS");
                     scale = convertScale(sqlType, scale);
                     int type = DataType.convertSQLTypeToValueType(sqlType, sqlTypeName);
-                    Column col = new Column(n, TypeInfo.getTypeInfo(type, precision, scale, null), this, i++);
+                    Column col = new Column(n, getColumnType(type, precision, scale), this, i++);
                     columnList.add(col);
                     columnMap.put(n, col);
                 }
@@ -192,7 +192,7 @@ public class TableLink extends Table {
                     int scale = rsMeta.getScale(i + 1);
                     scale = convertScale(sqlType, scale);
                     int type = DataType.getValueTypeFromResultSet(rsMeta, i + 1);
-                    Column col = new Column(n, TypeInfo.getTypeInfo(type, precision, scale, null), this, i++);
+                    Column col = new Column(n, getColumnType(type, precision, scale), this, i++);
                     columnList.add(col);
                     columnMap.put(n, col);
                 }
@@ -291,6 +291,12 @@ public class TableLink extends Table {
         if (indexName != null) {
             addIndex(list, uniqueColumnCount, indexType);
         }
+    }
+
+    private static TypeInfo getColumnType(int type, long precision, int scale) {
+        // JDBC meta data doesn't provide the element type of an array
+        return type == Value.ARRAY ? TypeInfo.TYPE_ARRAY_UNKNOWN
+                : TypeInfo.getTypeInfo(type, precision, scale, null);
     }
 
     private static long convertPrecision(int sqlType, long precision) {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -64,12 +64,14 @@ public class TestCompatibilityOracle extends TestDb {
 
         assertResult("1", stat, "SELECT COUNT(*) FROM T WHERE NAME = 'hello'");
         assertResult("1", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello'");
+        assertResult((String) null, stat, "SELECT 'hello' LIKE 'hello' ESCAPE NULL");
+        assertResult("1", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello\\%world'");
         // Hibernate emits LIKE ... ESCAPE '' when no escape is specified
         assertResult("1", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello' ESCAPE ''");
         assertResult("2", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hel%' ESCAPE ''");
         assertResult("2", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello%' ESCAPE ''");
         // backslash is not special when escape is empty (default \ would escape %)
-        assertResult("0", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello\\%' ESCAPE ''");
+        assertResult("0", stat, "SELECT COUNT(*) FROM T WHERE NAME LIKE 'hello\\%world' ESCAPE ''");
 
         PreparedStatement ps = conn.prepareStatement(
                 "SELECT COUNT(*) FROM T WHERE NAME LIKE ? ESCAPE ''");

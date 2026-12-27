@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -87,6 +87,11 @@ public final class RecursiveIndex extends QueryExpressionIndex {
         left.disableCache();
         ResultInterface resultInterface = left.query(0);
         LocalResult localResult = union.getEmptyResult();
+        if (union.getUnionType() == SelectUnion.UnionType.UNION) {
+            // Duplicate rows are eliminated, the same way as an ordinary
+            // execution of this query expression does
+            localResult.setDistinct();
+        }
         // ensure it is not written to disk,
         // because it is not closed normally
         localResult.setMaxMemoryRows(Integer.MAX_VALUE);
@@ -105,12 +110,17 @@ public final class RecursiveIndex extends QueryExpressionIndex {
             if (!resultInterface.hasNext()) {
                 break;
             }
+            long rowCount = localResult.getRowCount();
             while (resultInterface.next()) {
                 Value[] cr = resultInterface.currentRow();
                 localResult.addRow(cr);
             }
             resultInterface.reset();
             cte.setRecursiveResult(resultInterface);
+            if (localResult.getRowCount() == rowCount) {
+                // A fixed point is reached, no new rows are generated
+                break;
+            }
         }
         cte.setRecursiveResult(null);
         localResult.done();

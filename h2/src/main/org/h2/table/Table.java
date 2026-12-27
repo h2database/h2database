@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -120,6 +120,11 @@ public abstract class Table extends SchemaObject {
         super.rename(newName);
         for (Constraint constraint : getConstraints()) {
             constraint.rebuild();
+        }
+        if (synonyms != null) {
+            for (TableSynonym synonym : synonyms) {
+                synonym.synonymForRenamed(newName);
+            }
         }
     }
 
@@ -1286,7 +1291,7 @@ public abstract class Table extends SchemaObject {
      * @param needGetFirstOrLast if the returned index must be able
      *          to do {@link Index#canGetFirstOrLast()}
      * @param needFindNext if the returned index must be able to do
-     *          {@link Index#findNext(SessionLocal, SearchRow, SearchRow)}
+     *          {@link Index#findNext(SessionLocal, SearchRow, SearchRow, boolean)}
      * @return the index or null
      */
     public Index getIndexForColumn(Column column,

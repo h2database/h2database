@@ -1,4 +1,4 @@
--- Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+-- Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
 -- and the EPL 1.0 (https://h2database.com/html/license.html).
 -- Initial Developer: H2 Group
 --
@@ -209,6 +209,20 @@ CREATE TABLE TEST(ID BIGINT PRIMARY KEY, V VARCHAR UNIQUE) AS VALUES (1, 'aa'), 
 
 SELECT ID FROM (SELECT * FROM TEST) WHERE V NOT LIKE 'a%';
 >> 2
+
+DROP TABLE TEST;
+> ok
+
+CREATE TABLE TEST(ID INT, V VARCHAR, P VARCHAR) AS VALUES (1, 'a', 'a\'), (2, 'a', 'a'), (3, 'ab', 'a%');
+> ok
+
+SELECT ID, V LIKE P FROM TEST ORDER BY ID;
+> ID V LIKE P
+> -- --------
+> 1  null
+> 2  TRUE
+> 3  TRUE
+> rows (ordered): 3
 
 DROP TABLE TEST;
 > ok

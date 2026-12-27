@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -52,6 +52,7 @@ public class TestLinkedTable extends TestDb {
         testCachingResults();
         testLinkedTableInReadOnlyDb();
         testGeometry();
+        testArray();
         testFetchSize();
         testFetchSizeWithAutoCommit();
         testQuotedIdentifiers();
@@ -188,7 +189,7 @@ public class TestLinkedTable extends TestDb {
         Statement sb = cb.createStatement();
         sb.execute("CREATE LINKED TABLE T1(NULL, '" +
                 url + "', '"+user+"', '"+password+"', 'TEST')");
-        sb.executeQuery("SELECT * FROM DUAL A " +
+        sb.executeQuery("SELECT * FROM DUAL C " +
                 "LEFT OUTER JOIN T1 A ON A.ID=1 LEFT OUTER JOIN T1 B ON B.ID=1");
         sb.execute("DROP ALL OBJECTS");
         cb.close();
@@ -715,6 +716,29 @@ public class TestLinkedTable extends TestDb {
             assertTrue(rs.next());
             assertEquals("POINT (1 1)", rs.getString("THE_GEOM"));
             assertEquals("SRID=4326;POINT (2 2)", rs.getString("THE_GEOM_2"));
+        }
+        sb.execute("DROP TABLE T");
+        ca.close();
+        cb.close();
+    }
+
+    private void testArray() throws SQLException {
+        if (config.memory) {
+            return;
+        }
+        org.h2.Driver.load();
+        Connection ca = DriverManager.getConnection("jdbc:h2:mem:one", "sa", "sa");
+        Connection cb = DriverManager.getConnection("jdbc:h2:mem:two", "sa", "sa");
+        Statement sa = ca.createStatement();
+        Statement sb = cb.createStatement();
+        sa.execute("CREATE TABLE TEST(A VARCHAR(10) ARRAY, B INTEGER ARRAY ARRAY)");
+        sa.execute("INSERT INTO TEST VALUES (ARRAY['a'], ARRAY[ARRAY[1]])");
+        sb.execute("CREATE LINKED TABLE T(NULL, 'jdbc:h2:mem:one', 'sa', 'sa', 'TEST')");
+        try (ResultSet rs = sb.executeQuery("SELECT * FROM T")) {
+            assertTrue(rs.next());
+            assertEquals("CHARACTER VARYING(10) ARRAY", rs.getMetaData().getColumnTypeName(1));
+            assertEquals("[a]", rs.getString(1));
+            assertEquals("[[1]]", rs.getString(2));
         }
         sb.execute("DROP TABLE T");
         ca.close();

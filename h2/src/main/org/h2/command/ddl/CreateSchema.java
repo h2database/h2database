@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -41,6 +41,15 @@ public class CreateSchema extends DefineCommand {
         if (owner == null) {
             throw DbException.get(ErrorCode.USER_OR_ROLE_NOT_FOUND_1, authorization);
         }
+        // Check for existence and insert the schema under the metadata lock,
+        // so that a concurrent CREATE SCHEMA cannot win between the check and
+        // the insert. Otherwise a schema created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises. Like CreateTable, wait for the metadata
+        // lock before any other locking, without holding the monitor of the
+        // database object, so that the wait cannot invert against sessions
+        // that hold the metadata lock and need that monitor.
+        db.lockMeta(session);
         if (db.findSchema(schemaName) != null) {
             if (ifNotExists) {
                 return 0;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -46,6 +46,7 @@ import org.h2.mvstore.db.Store;
 import org.h2.result.Row;
 import org.h2.result.RowFactory;
 import org.h2.result.SearchRow;
+import org.h2.schema.Domain;
 import org.h2.schema.InformationSchema;
 import org.h2.schema.Schema;
 import org.h2.schema.SchemaObject;
@@ -248,7 +249,11 @@ public final class Database implements DataHandler, CastDataProvider {
                             autoServerMode ? FileLockMethod.FILE : FileLockMethod.FS;
         this.databaseURL = ci.getURL();
         String s = ci.removeProperty("DATABASE_EVENT_LISTENER", null);
-        if (s != null) {
+        if (s != null && ci.getNetworkConnectionInfo() == null) {
+            // A remote client must not be able to have an arbitrary class
+            // instantiated on the server while the database is opened, before
+            // its user is authenticated. The listener is only honored for
+            // embedded connections; see also the non-admin reset in Engine.
             setEventListenerClass(StringUtils.trim(s, true, true, '\''));
         }
         s = ci.removeProperty("MODE", null);
@@ -380,7 +385,9 @@ public final class Database implements DataHandler, CastDataProvider {
             systemSession.commit(true);
             trace.info("opened {0}", databaseName);
             if (persistent) {
-                int writeDelay = ci.getProperty("WRITE_DELAY", Constants.DEFAULT_WRITE_DELAY);
+                Setting writeDelaySetting = findSetting(SetTypes.getTypeName(SetTypes.WRITE_DELAY));
+                int writeDelay = ci.getProperty("WRITE_DELAY", writeDelaySetting == null
+                        ? Constants.DEFAULT_WRITE_DELAY : writeDelaySetting.getIntValue());
                 setWriteDelay(writeDelay);
             }
             if (closeAtVmShutdown || persistent) {
@@ -392,13 +399,12 @@ public final class Database implements DataHandler, CastDataProvider {
                     e.fillInStackTrace();
                 }
                 if (e instanceof DbException) {
-                    if (((DbException) e).getErrorCode() == ErrorCode.DATABASE_ALREADY_OPEN_1) {
-                        stopServer();
-                    } else {
+                    if (((DbException) e).getErrorCode() != ErrorCode.DATABASE_ALREADY_OPEN_1) {
                         // only write if the database is not already in use
                         trace.error(e, "opening {0}", databaseName);
                     }
                 }
+                stopServer();
                 traceSystem.close();
                 closeOpenFilesAndUnlock();
             } catch (Throwable ex) {
@@ -633,7 +639,7 @@ public final class Database implements DataHandler, CastDataProvider {
                     for (int i = 0; i < count; i++) {
                         MetaRecord rec = domainRecords.get(i);
                         try {
-                            rec.prepareAndExecute(this, systemSession, eventListener);
+                            rec.prepareAndExecute(this, systemSession, eventListener, true);
                         } catch (DbException ex) {
                             if (exception == null) {
                                 exception = ex;
@@ -655,7 +661,7 @@ public final class Database implements DataHandler, CastDataProvider {
             if (count > 0) {
                 ArrayList<Prepared> constraints = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
-                    Prepared prepared = constraintRecords.get(i).prepare(this, systemSession, eventListener);
+                    Prepared prepared = constraintRecords.get(i).prepare(this, systemSession, eventListener, false);
                     if (prepared != null) {
                         constraints.add(prepared);
                     }
@@ -664,7 +670,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 // Create constraints in order (unique and primary key before
                 // all others)
                 for (Prepared constraint : constraints) {
-                    MetaRecord.execute(this, constraint, eventListener, constraint.getSQL());
+                    MetaRecord.execute(this, constraint, eventListener, constraint.getSQL(), false);
                 }
             }
             executeMeta(lastRecords);
@@ -677,7 +683,7 @@ public final class Database implements DataHandler, CastDataProvider {
         if (!records.isEmpty()) {
             records.sort(null);
             for (MetaRecord rec : records) {
-                rec.prepareAndExecute(this, systemSession, eventListener);
+                rec.prepareAndExecute(this, systemSession, eventListener, false);
             }
         }
     }
@@ -941,7 +947,7 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param session the session
      * @param obj the object to add
      */
-    public synchronized void addDatabaseObject(SessionLocal session, DbObject obj) {
+    public void addDatabaseObject(SessionLocal session, DbObject obj) {
         int id = obj.getId();
         if (id > 0 && !starting) {
             checkWritingAllowed();
@@ -954,12 +960,20 @@ public final class Database implements DataHandler, CastDataProvider {
             }
         }
         String name = obj.getName();
-        if (SysProperties.CHECK && map.get(name) != null) {
-            throw DbException.getInternalError("object already exists");
-        }
+        // Wait for the metadata lock before taking the monitor on this
+        // database object. Otherwise a session that holds the metadata lock
+        // and needs the monitor (addSchemaObject(), removeSchemaObject(),
+        // other addDatabaseObject() calls) is blocked by this wait, which
+        // inverts the lock order and can only be resolved by the metadata
+        // lock timeout of the waiter.
         lockMeta(session);
-        addMeta(session, obj);
-        map.put(name, obj);
+        synchronized (this) {
+            if (SysProperties.CHECK && map.get(name) != null) {
+                throw DbException.getInternalError("object already exists");
+            }
+            addMeta(session, obj);
+            map.put(name, obj);
+        }
         clearQueryCache(id);
     }
 
@@ -1232,6 +1246,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         }
+        DbException failure = null;
         try {
             try {
                 if (systemSession != null) {
@@ -1275,6 +1290,11 @@ public final class Database implements DataHandler, CastDataProvider {
                 closeOpenFilesAndUnlock();
             } catch (DbException | MVStoreException e) {
                 trace.error(e, "close");
+                if (compactMode == CommandInterface.SHUTDOWN_COMPACT
+                        || compactMode == CommandInterface.SHUTDOWN_DEFRAG) {
+                    // the requested compaction may have failed, report it after closing
+                    failure = DbException.convert(e);
+                }
             }
             trace.info("closed");
             traceSystem.close();
@@ -1291,6 +1311,9 @@ public final class Database implements DataHandler, CastDataProvider {
             }
         } finally {
             Engine.close(databaseName);
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -1609,24 +1632,59 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param session the session
      * @param obj the object to remove
      */
-    public synchronized void removeDatabaseObject(SessionLocal session, DbObject obj) {
+    public void removeDatabaseObject(SessionLocal session, DbObject obj) {
         checkWritingAllowed();
         String objName = obj.getName();
         int type = obj.getType();
         ConcurrentHashMap<String, DbObject> map = getMap(type);
-        if (SysProperties.CHECK && !map.containsKey(objName)) {
-            throw DbException.getInternalError("not found: " + objName);
-        }
         Comment comment = findComment(obj);
+        // Wait for the metadata lock before taking the monitor on this
+        // database object. Otherwise a session that holds the metadata lock
+        // and needs the monitor (addSchemaObject(), removeSchemaObject(),
+        // other addDatabaseObject() / removeDatabaseObject() calls) is
+        // blocked by this wait, which inverts the lock order and can only
+        // be resolved by the metadata lock timeout of the waiter.
         lockMeta(session);
-        if (comment != null) {
-            removeDatabaseObject(session, comment);
+        synchronized (this) {
+            if (SysProperties.CHECK && !map.containsKey(objName)) {
+                throw DbException.getInternalError("not found: " + objName);
+            }
+            if (comment != null) {
+                removeDatabaseObject(session, comment);
+            }
+            int id = obj.getId();
+            obj.removeChildrenAndResources(session);
+            map.remove(objName);
+            removeMeta(session, id);
+            clearQueryCache(id);
         }
-        int id = obj.getId();
-        obj.removeChildrenAndResources(session);
-        map.remove(objName);
-        removeMeta(session, id);
-        clearQueryCache(id);
+    }
+
+    /**
+     * Get the first domain that depends on this object.
+     *
+     * @param obj the object to find
+     * @return the first dependent domain, or null
+     */
+    public Domain getDependentDomain(SchemaObject obj) {
+        switch (obj.getType()) {
+        case DbObject.SEQUENCE:
+        case DbObject.FUNCTION_ALIAS:
+            break;
+        default:
+            return null;
+        }
+        HashSet<DbObject> set = new HashSet<>();
+        for (Schema schema : schemas.values()) {
+            for (Domain domain : schema.getAllDomains()) {
+                set.clear();
+                domain.addDependencies(set);
+                if (set.contains(obj)) {
+                    return domain;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -1709,6 +1767,11 @@ public final class Database implements DataHandler, CastDataProvider {
                 if (t != null) {
                     obj.getSchema().add(obj);
                     throw DbException.get(ErrorCode.CANNOT_DROP_2, obj.getTraceSQL(), t.getTraceSQL());
+                }
+                Domain d = getDependentDomain(obj);
+                if (d != null) {
+                    obj.getSchema().add(obj);
+                    throw DbException.get(ErrorCode.CANNOT_DROP_2, obj.getTraceSQL(), d.getTraceSQL());
                 }
                 obj.removeChildrenAndResources(session);
             }

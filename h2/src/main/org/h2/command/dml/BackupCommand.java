@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -82,20 +82,6 @@ public class BackupCommand extends Prepared {
     @Override
     public boolean isTransactional() {
         return true;
-    }
-
-    /**
-     * Fix the file name, replacing backslash with slash.
-     *
-     * @param f the file name
-     * @return the corrected file name
-     */
-    public static String correctFileName(String f) {
-        f = f.replace('\\', '/');
-        if (f.startsWith("/")) {
-            f = f.substring(1);
-        }
-        return f;
     }
 
     @Override

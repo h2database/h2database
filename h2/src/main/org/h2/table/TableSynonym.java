@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -77,7 +77,7 @@ public class TableSynonym extends SchemaObject {
 
     @Override
     public String getDropSQL() {
-        return getSQL(new StringBuilder("DROP SYNONYM "), DEFAULT_SQL_FLAGS).toString();
+        return getSQL(new StringBuilder("DROP SYNONYM IF EXISTS "), DEFAULT_SQL_FLAGS).toString();
     }
 
     @Override
@@ -97,6 +97,23 @@ public class TableSynonym extends SchemaObject {
      */
     public Schema getSynonymForSchema() {
         return data.synonymForSchema;
+    }
+
+    /**
+     * Update the name of the table this synonym is for after that table was
+     * renamed.
+     *
+     * @param newName the new name of the table
+     */
+    public void synonymForRenamed(String newName) {
+        CreateSynonymData newData = new CreateSynonymData();
+        newData.schema = data.schema;
+        newData.synonymName = data.synonymName;
+        newData.synonymFor = newName;
+        newData.synonymForSchema = data.synonymForSchema;
+        newData.id = data.id;
+        newData.session = data.session;
+        data = newData;
     }
 
     /**

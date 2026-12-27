@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -38,6 +38,7 @@ public class AlterDomainExpressions extends AlterDomain {
 
     @Override
     long update(Schema schema, Domain domain) {
+        CreateDomain.checkNoTableReference(expression);
         switch (type) {
         case CommandInterface.ALTER_DOMAIN_DEFAULT:
             domain.setDefaultExpression(session, expression);

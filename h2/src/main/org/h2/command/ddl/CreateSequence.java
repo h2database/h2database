@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -46,6 +46,13 @@ public class CreateSequence extends SchemaOwnerCommand {
     @Override
     long update(Schema schema) {
         Database db = getDatabase();
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE SEQUENCE waits before
+        // its own check instead of winning between this check and the
+        // insert. Otherwise a sequence created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises.
+        db.lockMeta(session);
         if (schema.findSequence(sequenceName) != null) {
             if (ifNotExists) {
                 return 0;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -11,11 +11,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
-import org.h2.command.Prepared;
 import org.h2.command.ddl.CreateTableData;
 import org.h2.constraint.Constraint;
 import org.h2.constraint.ConstraintReferential;
@@ -123,7 +123,7 @@ public class MVTable extends TableBase {
     private Column rowIdColumn;
 
     private final MVPrimaryIndex primaryIndex;
-    private final ArrayList<Index> indexes = Utils.newSmallArrayList();
+    private final List<Index> indexes;
     private final AtomicLong lastModificationId = new AtomicLong();
 
     /**
@@ -131,6 +131,13 @@ public class MVTable extends TableBase {
      * prevent starvation, since Java's synchronized locking is biased.
      */
     private final ArrayDeque<SessionLocal> waitingSessions = new ArrayDeque<>();
+
+    /**
+     * Whether the table has been removed from the schema. Sessions that wait
+     * for a lock on a dropped table must not get it, otherwise they would
+     * apply their changes to a table that no longer exists.
+     */
+    private volatile boolean dropped;
     private final Trace traceLock;
     private final AtomicInteger changesUntilAnalyze;
     private int nextAnalyze;
@@ -156,7 +163,7 @@ public class MVTable extends TableBase {
 
         primaryIndex = new MVPrimaryIndex(database, this, getId(),
                 IndexColumn.wrap(getColumns()), IndexType.createScan(true));
-        indexes.add(primaryIndex);
+        indexes = new CopyOnWriteArrayList<>(new Index[]{ primaryIndex });
     }
 
     public String getMapName() {
@@ -206,8 +213,14 @@ public class MVTable extends TableBase {
         long max = 0L;
         boolean checkDeadlock = false;
         while (true) {
+            if (dropped) {
+                // the table has been removed from the schema while this
+                // session was waiting; its changes would be lost
+                throw DbException.get(ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1, getName());
+            }
             // if I'm the next one in the queue
-            if (waitingSessions.getFirst() == session && lockExclusiveSession == null) {
+            if (!waitingSessions.isEmpty() && waitingSessions.getFirst() == session
+                    && lockExclusiveSession == null) {
                 if (doLock2(session, lockType)) {
                     return;
                 }
@@ -444,7 +457,8 @@ public class MVTable extends TableBase {
         }
     }
 
-    private static void dumpBufferIntoTempMap(MVIndex<?, ?> index, ArrayList<Row> buffer, Store store, ArrayList<String> bufferNames) {
+    private static void dumpBufferIntoTempMap(MVIndex<?,?> index, ArrayList<Row> buffer, Store store,
+                                                ArrayList<String> bufferNames) {
         sortRows(buffer, index);
         String mapName = store.nextTemporaryMapName();
         index.addRowsToBuffer(buffer, mapName);
@@ -590,6 +604,13 @@ public class MVTable extends TableBase {
 
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
+        synchronized (this) {
+            dropped = true;
+            // wake up the sessions that wait for the lock so that they fail
+            // instead of applying their changes to the dropped table
+            waitingSessions.clear();
+            notifyAll();
+        }
         if (containsLargeObject) {
             // unfortunately, the data is gone on rollback
             truncate(session);

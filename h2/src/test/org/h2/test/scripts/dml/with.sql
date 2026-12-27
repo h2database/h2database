@@ -1,4 +1,4 @@
--- Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+-- Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
 -- and the EPL 1.0 (https://h2database.com/html/license.html).
 -- Initial Developer: H2 Group
 --
@@ -308,3 +308,219 @@ WITH
     Q1(X) AS (VALUES 2)
 TABLE Q1;
 > exception TABLE_OR_VIEW_ALREADY_EXISTS_1
+
+CREATE TABLE TEST(K VARCHAR, N INT);
+> ok
+
+INSERT INTO TEST VALUES ('a', 1), ('b', 7);
+> update count: 2
+
+WITH X AS (SELECT N FROM TEST WHERE K = ?) SELECT (SELECT SUM(N) FROM X) S;
+{
+a
+> S
+> -
+> 1
+> rows: 1
+b
+> S
+> -
+> 7
+> rows: 1
+a
+> S
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X AS (SELECT N FROM TEST WHERE K = ?), Y AS (SELECT T.N FROM TEST T JOIN X ON T.N = X.N)
+SELECT SUM(N) S FROM Y;
+{
+a
+> S
+> -
+> 1
+> rows: 1
+b
+> S
+> -
+> 7
+> rows: 1
+a
+> S
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X AS (SELECT N FROM TEST WHERE K = ?) SELECT (SELECT SUM(N) FROM (SELECT N FROM X UNION ALL SELECT 0) U) S;
+{
+a
+> S
+> -
+> 1
+> rows: 1
+b
+> S
+> -
+> 7
+> rows: 1
+a
+> S
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM (SELECT N FROM X) D;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM TEST WHERE N IN (SELECT N FROM X);
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT 'X' AS C FROM DUAL WHERE EXISTS (SELECT 1 FROM X WHERE N = 7);
+{
+a
+> C
+> -
+> rows: 0
+b
+> C
+> -
+> X
+> rows: 1
+a
+> C
+> -
+> rows: 0
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X UNION ALL SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+b
+> N
+> -
+> 7
+> 7
+> rows: 2
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+};
+> update count: 0
+
+DROP TABLE TEST;
+> ok
+
+-- A recursive UNION must reach a fixed point and eliminate duplicate
+-- rows instead of looping forever (issue #4173)
+
+CREATE TABLE MUTATIONS(ID INT, OLD VARCHAR(1), NEW VARCHAR(1));
+> ok
+
+INSERT INTO MUTATIONS VALUES (1, 'A', 'B'), (2, 'B', 'C'), (3, 'B', 'B'), (4, 'A', 'A'), (5, 'C', 'B'), (6, 'C', 'C'), (7, 'A', 'B'), (8, 'D', 'E');
+> update count: 8
+
+WITH RECURSIVE MUT(ID, O, N) AS (SELECT ID, OLD, NEW FROM MUTATIONS), PERM(X, Y) AS (SELECT N, O FROM MUT UNION SELECT O, N FROM MUT), RELATED(VAL) AS (SELECT 'A' UNION SELECT X FROM RELATED JOIN PERM ON Y = VAL) SELECT VAL FROM RELATED ORDER BY 1;
+> VAL
+> ---
+> A
+> B
+> C
+> rows (ordered): 3
+
+WITH RECURSIVE R(V) AS (SELECT 1 UNION SELECT V FROM R) SELECT COUNT(*) FROM R;
+> COUNT(*)
+> --------
+> 1
+> rows: 1
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 2
+> 3
+> rows (ordered): 3
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 1
+> 2
+> 2
+> 3
+> 3
+> rows (ordered): 6
+
+DROP TABLE MUTATIONS;
+> ok

@@ -1,4 +1,4 @@
--- Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+-- Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
 -- and the EPL 1.0 (https://h2database.com/html/license.html).
 -- Initial Developer: H2 Group
 --
@@ -483,6 +483,9 @@ SELECT ID FROM TEST WHERE ID != ALL (SELECT ID FROM TEST WHERE ID IN(1, 3));
 > --
 > 2
 > rows: 1
+
+SELECT COUNT(*) FROM TEST WHERE ID = ALL (SELECT V FROM TEST WHERE V < 0);
+>> 3
 
 SELECT (1, 3) > ANY (SELECT ID, V FROM TEST);
 >> TRUE
@@ -1288,4 +1291,93 @@ SELECT * FROM TEST WHERE A >= 2 ORDER BY A DESC;
 > rows (ordered): 3
 
 DROP TABLE TEST;
+> ok
+
+CREATE TABLE SALES(REGION VARCHAR(10), COUNTRY VARCHAR(2), AMOUNT DECIMAL(12, 2));
+> ok
+
+INSERT INTO SALES VALUES ('North', 'DE', 10.00), ('South', 'DE', 20.00), ('North', 'FR', 5.00);
+> update count: 3
+
+SELECT COUNTRY AS REGION, COUNT(*) FROM SALES GROUP BY REGION;
+> exception MUST_GROUP_BY_COLUMN_1
+
+SELECT COUNTRY AS REGION, SUM(AMOUNT) S FROM SALES GROUP BY COUNTRY, REGION ORDER BY S;
+> REGION S
+> ------ -----
+> FR     5.00
+> DE     10.00
+> DE     20.00
+> rows (ordered): 3
+
+SELECT UPPER(COUNTRY) AS COUNTRY, COUNT(*) C FROM SALES GROUP BY COUNTRY ORDER BY COUNTRY;
+> COUNTRY C
+> ------- -
+> DE      2
+> FR      1
+> rows (ordered): 2
+
+SELECT COUNTRY AS C, SUM(AMOUNT) S FROM SALES GROUP BY C ORDER BY C;
+> C  S
+> -- -----
+> DE 30.00
+> FR 5.00
+> rows (ordered): 2
+
+SELECT D.K AS X, COUNT(*) FROM (SELECT COUNTRY AS K, REGION AS X FROM SALES) D GROUP BY X;
+> exception MUST_GROUP_BY_COLUMN_1
+
+DROP TABLE SALES;
+> ok
+
+CREATE TABLE TEST(A INT, B INT) AS VALUES (1, 1), (1, 2), (1, 3), (2, 4);
+> ok
+
+SELECT A FROM TEST INTERSECT (SELECT A FROM TEST FETCH FIRST 3 ROWS ONLY);
+>> 1
+
+SELECT A FROM TEST INTERSECT SELECT DISTINCT ON(B) A FROM TEST ORDER BY A;
+> A
+> -
+> 1
+> 2
+> rows (ordered): 2
+
+DROP TABLE TEST;
+> ok
+
+CREATE TABLE TQ(ID INT, RAIL INT, VAL INT) AS VALUES (1, 1, 11), (1, 2, 22), (1, 3, 33);
+> ok
+
+CREATE VIEW V_TQ AS SELECT * FROM TQ QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY ID ORDER BY RAIL DESC);
+> ok
+
+SELECT * FROM V_TQ;
+> ID RAIL VAL
+> -- ---- ---
+> 1  3    33
+> rows: 1
+
+SELECT * FROM V_TQ WHERE ID = 1;
+> ID RAIL VAL
+> -- ---- ---
+> 1  3    33
+> rows: 1
+
+WITH W_TQ AS (SELECT * FROM TQ QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY ID ORDER BY RAIL DESC)) SELECT * FROM W_TQ WHERE W_TQ.ID = 1;
+> ID RAIL VAL
+> -- ---- ---
+> 1  3    33
+> rows: 1
+
+SELECT * FROM (SELECT * FROM TQ QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY ID ORDER BY RAIL DESC)) DT WHERE DT.ID = 1;
+> ID RAIL VAL
+> -- ---- ---
+> 1  3    33
+> rows: 1
+
+DROP VIEW V_TQ;
+> ok
+
+DROP TABLE TQ;
 > ok

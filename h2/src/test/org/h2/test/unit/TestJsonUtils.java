@@ -1,15 +1,17 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
 package org.h2.test.unit;
 
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
 
+import org.h2.message.DbException;
 import org.h2.test.TestBase;
 import org.h2.util.json.JSONByteArrayTarget;
 import org.h2.util.json.JSONBytesSource;
@@ -288,6 +290,9 @@ public class TestJsonUtils extends TestBase {
     }
 
     private void testUtfError() {
+        // Continuation bytes are not leading bytes
+        testUtfError(new byte[] { '"', (byte) 0x82, (byte) 0x80, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xbf, (byte) 0xbf, '"' });
         // 2 bytes
         testUtfError(new byte[] { '"', (byte) 0xc2, (byte) 0xc0, '"' });
         testUtfError(new byte[] { '"', (byte) 0xc1, (byte) 0xbf, '"' });
@@ -297,6 +302,11 @@ public class TestJsonUtils extends TestBase {
         testUtfError(new byte[] { '"', (byte) 0xe1, (byte) 0x80, (byte) 0xc0, '"' });
         testUtfError(new byte[] { '"', (byte) 0xe0, (byte) 0x9f, (byte) 0xbf, '"' });
         testUtfError(new byte[] { '"', (byte) 0xe1, (byte) 0x80 });
+        // Surrogates are not encodable in UTF-8, alone or as a CESU-8 pair
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xa0, (byte) 0x80, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xbf, (byte) 0xbf, '"' });
+        testUtfError(new byte[] { '"', (byte) 0xed, (byte) 0xa0, (byte) 0xbd, (byte) 0xed, (byte) 0xb8, (byte) 0x80,
+                '"' });
         // 4 bytes
         testUtfError(new byte[] { '"', (byte) 0xf1, (byte) 0xc0, (byte) 0x80, (byte) 0x80, '"' });
         testUtfError(new byte[] { '"', (byte) 0xf1, (byte) 0x80, (byte) 0xc0, (byte) 0x80, '"' });
@@ -330,6 +340,20 @@ public class TestJsonUtils extends TestBase {
         testEncodeString("abc \"\u0001\u007f\u0080\u1000\uabcd\n'\t",
                 "\"abc \\\"\\u0001\u007f\u0080\u1000\uabcd\\n'\\t\"",
                 "\"abc \\\"\\u0001\u007f\\u0080\\u1000\\uabcd\\n\\u0027\\t\"");
+        // A string with a surrogate pair can be encoded
+        assertEquals("\"\uD83D\uDE00\"", new String(JSONByteArrayTarget //
+                .encodeString(new ByteArrayOutputStream(), "\uD83D\uDE00").toByteArray(),
+                StandardCharsets.UTF_8));
+        // Strings with unpaired surrogates cannot be encoded
+        testEncodeStringError("x\uD800y");
+        testEncodeStringError("\uDC00");
+        testEncodeStringError("\uD800\uD800");
+        testEncodeStringError("\uDC00\uD800");
+    }
+
+    private void testEncodeStringError(String s) {
+        assertThrows(DbException.class,
+                () -> JSONByteArrayTarget.encodeString(new ByteArrayOutputStream(), s));
     }
 
     private void testEncodeString(String source, String expected, String expectedPrintable) {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -69,6 +69,11 @@ public class TableFilter implements ColumnResolver {
     private final Table table;
     private final Select select;
     private String alias;
+
+    /**
+     * The synonym the table was referenced through, or {@code null}.
+     */
+    private TableSynonym synonym;
     private Index index;
     private final IndexHints indexHints;
     private int[] masks;
@@ -126,7 +131,10 @@ public class TableFilter implements ColumnResolver {
      */
     private LinkedHashMap<Column, Column> commonJoinColumns;
 
-    private TableFilter commonJoinColumnsFilter;
+    /**
+     * Table filters of replacement columns of common join columns.
+     */
+    private HashMap<Column, TableFilter> commonJoinColumnsFilters;
     private ArrayList<Column> commonJoinColumnsToExclude;
     private boolean foundOne;
     private Expression fullCondition;
@@ -138,6 +146,13 @@ public class TableFilter implements ColumnResolver {
      * columns.
      */
     private LinkedHashMap<Column, String> derivedColumnMap;
+
+    /**
+     * Filters of a parenthesized joined table with a correlation name. The
+     * correlation name is an alias of the whole joined result, so this array
+     * contains all filters of the joined table including this one.
+     */
+    private TableFilter[] joinedTableFilters;
 
     /**
      * Create a new table filter object.
@@ -369,10 +384,11 @@ public class TableFilter implements ColumnResolver {
                             // The first column of the index always matches.
                             continue;
                         }
-                        if (columnIndex < 0 || condition.getCompareType() == Comparison.IN_LIST ) {
+                        if (columnIndex < 0 || condition.getCompareType() == Comparison.IN_LIST
+                                && IndexCursor.getInColumnPosition(index, col, indexConditions) < 0) {
                             // The index does not contain the column, or this is an IN() condition which can be used
-                            // only if the first index column is the searched one.
-                            // See: IndexCursor#canUseIndexFor(column)
+                            // only if all index columns before the searched one are restricted by X=? conditions.
+                            // See: IndexCursor#getInColumnPosition(Index, Column, ArrayList)
                             indexConditions.remove(i);
                             i--;
                         }
@@ -576,6 +592,15 @@ public class TableFilter implements ColumnResolver {
     }
 
     /**
+     * Returns whether an alias was specified explicitly.
+     *
+     * @return {@code true} if an alias was specified
+     */
+    public boolean hasAlias() {
+        return alias != null;
+    }
+
+    /**
      * Get the table alias name. If no alias is specified, the table name is
      * returned.
      *
@@ -586,7 +611,45 @@ public class TableFilter implements ColumnResolver {
         if (alias != null) {
             return alias;
         }
+        if (synonym != null) {
+            return synonym.getName();
+        }
         return table.getName();
+    }
+
+    /**
+     * Set the synonym the table was referenced through.
+     *
+     * @param synonym the synonym, or {@code null}
+     */
+    public void setSynonym(TableSynonym synonym) {
+        this.synonym = synonym;
+    }
+
+    /**
+     * Returns the synonym the table was referenced through, if it is not
+     * hidden by an alias.
+     *
+     * @return the synonym, or {@code null}
+     */
+    public TableSynonym getSynonym() {
+        return alias == null ? synonym : null;
+    }
+
+    /**
+     * Returns whether the specified qualifiers name the table of this filter
+     * when it was referenced through a synonym without an alias. Such column
+     * references are also accepted, but references with the synonym name
+     * take precedence.
+     *
+     * @param database the database
+     * @param schemaName the schema name, or {@code null}
+     * @param tableName the table name
+     * @return whether the qualifiers name the table behind the synonym
+     */
+    public boolean isSynonymTarget(Database database, String schemaName, String tableName) {
+        return alias == null && synonym != null && database.equalsIdentifiers(tableName, table.getName())
+                && (schemaName == null || database.equalsIdentifiers(schemaName, table.getSchema().getName()));
     }
 
     /**
@@ -789,21 +852,22 @@ public class TableFilter implements ColumnResolver {
         if (table instanceof TableView && ((TableView) table).isInvalid()) {
             throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, table.getName(), "not compiled");
         }
-        if (alias != null) {
+        if (alias == null && synonym != null) {
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, synonym.getName(), sqlFlags);
+        } else if (alias != null) {
             builder.append(' ');
             ParserUtil.quoteIdentifier(builder, alias, sqlFlags);
             if (derivedColumnMap != null) {
-                builder.append('(');
-                boolean f = false;
-                for (String name : derivedColumnMap.values()) {
-                    if (f) {
-                        builder.append(", ");
-                    }
-                    f = true;
-                    ParserUtil.quoteIdentifier(builder, name, sqlFlags);
-                }
-                builder.append(')');
+                appendDerivedColumnNames(builder, sqlFlags);
             }
+        } else if (derivedColumnMap != null) {
+            // A member of a parenthesized joined table with a correlation
+            // name and a derived column list; the names are re-parsed as a
+            // derived column list of an alias equal to the table name.
+            builder.append(' ');
+            ParserUtil.quoteIdentifier(builder, table.getName(), sqlFlags);
+            appendDerivedColumnNames(builder, sqlFlags);
         }
         if (indexHints != null) {
             builder.append(" USE INDEX (");
@@ -880,6 +944,10 @@ public class TableFilter implements ColumnResolver {
 
     public Index getIndex() {
         return index;
+    }
+
+    public boolean isIndexReverse() {
+        return cursor.isReverse();
     }
 
     public void setIndex(Index index, boolean reverse) {
@@ -982,7 +1050,7 @@ public class TableFilter implements ColumnResolver {
     @Override
     public String getSchemaName() {
         if (alias == null && !(table instanceof VirtualTable)) {
-            return table.getSchema().getName();
+            return (synonym != null ? synonym.getSchema() : table.getSchema()).getName();
         }
         return null;
     }
@@ -1016,6 +1084,40 @@ public class TableFilter implements ColumnResolver {
     @Override
     public boolean hasDerivedColumnList() {
         return derivedColumnMap != null;
+    }
+
+    private StringBuilder appendDerivedColumnNames(StringBuilder builder, int sqlFlags) {
+        builder.append('(');
+        boolean f = false;
+        for (String name : derivedColumnMap.values()) {
+            if (f) {
+                builder.append(", ");
+            }
+            f = true;
+            ParserUtil.quoteIdentifier(builder, name, sqlFlags);
+        }
+        return builder.append(')');
+    }
+
+    /**
+     * Set the filters of a parenthesized joined table that has a correlation
+     * name. Must include this filter itself.
+     *
+     * @param joinedTableFilters all filters of the joined table
+     */
+    public void setJoinedTableFilters(TableFilter[] joinedTableFilters) {
+        this.joinedTableFilters = joinedTableFilters;
+    }
+
+    /**
+     * Returns the filters of a parenthesized joined table that has a
+     * correlation name, or {@code null} if this filter is not such a filter.
+     *
+     * @return all filters of the joined table including this one, or
+     *         {@code null}
+     */
+    public TableFilter[] getJoinedTableFilters() {
+        return joinedTableFilters;
     }
 
     /**
@@ -1165,11 +1267,10 @@ public class TableFilter implements ColumnResolver {
     public void addCommonJoinColumns(Column leftColumn, Column replacementColumn, TableFilter replacementFilter) {
         if (commonJoinColumns == null) {
             commonJoinColumns = new LinkedHashMap<>();
-            commonJoinColumnsFilter = replacementFilter;
-        } else {
-            assert commonJoinColumnsFilter == replacementFilter;
+            commonJoinColumnsFilters = new HashMap<>();
         }
         commonJoinColumns.put(leftColumn, replacementColumn);
+        commonJoinColumnsFilters.put(leftColumn, replacementFilter);
     }
 
     /**
@@ -1195,12 +1296,15 @@ public class TableFilter implements ColumnResolver {
     }
 
     /**
-     * Returns common join columns table filter.
+     * Returns the table filter of the replacement column of the specified
+     * common join column.
      *
-     * @return common join columns table filter, or {@code null}
+     * @param leftColumn
+     *            the column on the left side
+     * @return the table filter of the replacement column
      */
-    public TableFilter getCommonJoinColumnsFilter() {
-        return commonJoinColumnsFilter;
+    public TableFilter getCommonJoinColumnsFilter(Column leftColumn) {
+        return commonJoinColumnsFilters.get(leftColumn);
     }
 
     /**

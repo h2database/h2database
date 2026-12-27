@@ -125,6 +125,7 @@ public class TestFunctions extends TestDb implements AggregateFunction {
         testDeterministic();
         testTransactionId();
         testPrecision();
+        testDecfloatMathFunctions();
         testVarArgs();
         testAggregate();
         testAggregateType();
@@ -145,6 +146,57 @@ public class TestFunctions extends TestDb implements AggregateFunction {
         testSignal();
 
         deleteDb("functions");
+    }
+
+    private void testDecfloatMathFunctions() throws SQLException {
+        String[] functions = {
+                "SIN(V)", "COS(V)", "TAN(V)", "COT(V)", "SINH(V)", "COSH(V)", "TANH(V)",
+                "ASIN(V)", "ACOS(V)", "ATAN(V)", "LOG10(V)", "LN(V)", "EXP(V)", "SQRT(V)",
+                "DEGREES(V)", "RADIANS(V)", "ATAN2(V, 0.5)", "ATAN2(0.5, V)", "ATAN2(V, V)",
+                "LOG(V, 0.5)", "LOG(0.5, V)", "LOG(V, V)",
+                "POWER(V, 0.5)", "POWER(0.5, V)", "POWER(V, V)"
+        };
+        try (Connection conn = getConnection("functions"); Statement stat = conn.createStatement()) {
+            for (String dataType : new String[] { "DECFLOAT(34)", "NUMERIC(10, 2)", "REAL", "DOUBLE PRECISION" }) {
+                boolean decfloat = dataType.startsWith("DECFLOAT");
+                stat.execute("CREATE TABLE TEST_MATH(V " + dataType + ')');
+                for (String value : new String[] { "0.5", "NULL" }) {
+                    stat.execute("DELETE FROM TEST_MATH");
+                    stat.execute("INSERT INTO TEST_MATH VALUES (" + value + ')');
+                    String constant = "CAST(" + value + " AS " + dataType + ')';
+                    for (String function : functions) {
+                        for (String argument : new String[] { constant, "V" }) {
+                            String sql = "SELECT " + function.replace("V", argument) + ", "
+                                    + function.replace("V", "CAST(" + value + " AS DOUBLE PRECISION)")
+                                    + (argument.equals("V") ? " FROM TEST_MATH" : "");
+                            try (ResultSet rs = stat.executeQuery(sql)) {
+                                ResultSetMetaData meta = rs.getMetaData();
+                                assertEquals(decfloat ? "DECFLOAT" : "DOUBLE PRECISION", meta.getColumnTypeName(1));
+                                assertEquals(decfloat ? 17 : 53, meta.getPrecision(1));
+                                assertTrue(rs.next());
+                                if (value.equals("NULL")) {
+                                    assertNull(rs.getObject(1));
+                                } else {
+                                    assertEquals(rs.getDouble(2), rs.getDouble(1));
+                                }
+                                assertFalse(rs.next());
+                            }
+                        }
+                    }
+                }
+                stat.execute("DROP TABLE TEST_MATH");
+            }
+            try (ResultSet rs = stat.executeQuery("SELECT SQRT(CAST(-1 AS DECFLOAT)), "
+                    + "EXP(CAST('Infinity' AS DECFLOAT)), EXP(CAST('-Infinity' AS DECFLOAT)), "
+                    + "SIN(CAST('NaN' AS DECFLOAT)), POWER(CAST(0 AS DECFLOAT), -1)")) {
+                assertTrue(rs.next());
+                assertEquals("NaN", rs.getString(1));
+                assertEquals("Infinity", rs.getString(2));
+                assertEquals("0", rs.getString(3));
+                assertEquals("NaN", rs.getString(4));
+                assertEquals("Infinity", rs.getString(5));
+            }
+        }
     }
 
     private void testVersion() throws SQLException {

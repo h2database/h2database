@@ -17,6 +17,7 @@ import org.h2.command.dml.BackupCommand;
 import org.h2.engine.Constants;
 import org.h2.message.DbException;
 import org.h2.store.FileLister;
+import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FileUtils;
 import org.h2.util.IOUtils;
 import org.h2.util.Tool;
@@ -154,7 +155,7 @@ public class Backup extends Tool {
                         continue;
                     }
                     f = f.substring(base.length());
-                    f = BackupCommand.correctFileName(f);
+                    f = FilePath.correctFileName(f);
                     ZipEntry entry = new ZipEntry(f);
                     zipOut.putNextEntry(entry);
                     InputStream in = null;

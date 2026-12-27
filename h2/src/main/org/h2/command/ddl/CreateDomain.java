@@ -78,6 +78,13 @@ public class CreateDomain extends SchemaOwnerCommand {
 
     @Override
     long update(Schema schema) {
+        // Take the exclusive metadata lock before the existence check, like
+        // CreateTable does, so that a concurrent CREATE DOMAIN waits before
+        // its own check instead of winning between this check and the
+        // insert. Otherwise a domain created in between would cause the
+        // internal error "object already exists" instead of the no-op that
+        // IF NOT EXISTS promises.
+        schema.getDatabase().lockMeta(session);
         if (schema.findDomain(typeName) != null) {
             if (ifNotExists) {
                 return 0;

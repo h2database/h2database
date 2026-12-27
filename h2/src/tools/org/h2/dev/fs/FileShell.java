@@ -21,9 +21,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-import org.h2.command.dml.BackupCommand;
 import org.h2.engine.Constants;
 import org.h2.message.DbException;
+import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FileUtils;
 import org.h2.util.IOUtils;
 import org.h2.util.StringUtils;
@@ -352,7 +352,7 @@ public class FileShell extends Tool {
                     continue;
                 }
                 f = f.substring(base.length());
-                f = BackupCommand.correctFileName(f);
+                f = FilePath.correctFileName(f);
                 ZipEntry entry = new ZipEntry(f);
                 zipOut.putNextEntry(entry);
                 InputStream in = null;

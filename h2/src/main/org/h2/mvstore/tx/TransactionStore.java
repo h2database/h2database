@@ -311,12 +311,14 @@ public class TransactionStore implements AutoCloseable
         List<Transaction> list = getOpenTransactions();
         for (Transaction t : list) {
             assert !committingTransactions.get().get(t.transactionId);
-            int status = t.getStatus();
-            if (status == Transaction.STATUS_COMMITTED) {
-                t.commit();
-            } else if (status != Transaction.STATUS_PREPARED) {
-                t.rollback();
-            }
+            try {
+                int status = t.getStatus();
+                if (status == Transaction.STATUS_COMMITTED) {
+                    t.commit();
+                } else if (status != Transaction.STATUS_PREPARED) {
+                    t.rollback();
+                }
+            } catch (Throwable ignore) {/**/}
         }
     }
 

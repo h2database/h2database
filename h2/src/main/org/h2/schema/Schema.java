@@ -784,10 +784,15 @@ public class Schema extends DbObject {
      * @return the created {@link Table} object
      */
     public Table createTable(CreateTableData data) {
+        if (!data.temporary || data.globalTemporary) {
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. Otherwise a session that holds the metadata
+            // lock and needs the monitor is blocked by this wait, which
+            // inverts the lock order and can only be resolved by the
+            // metadata lock timeout of the waiter.
+            database.lockMeta(data.session);
+        }
         synchronized (database) {
-            if (!data.temporary || data.globalTemporary) {
-                database.lockMeta(data.session);
-            }
             data.schema = this;
             String tableEngine = data.tableEngine;
             if (tableEngine == null) {

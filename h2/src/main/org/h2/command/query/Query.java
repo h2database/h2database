@@ -156,6 +156,8 @@ public abstract class Query extends Prepared {
     private Boolean lastExists;
     private Value[] lastParameters;
     private int[] lastInPredicateSortTypes;
+    private long lastSequenceNum;
+    private long lastOwnChangesLogId;
     private boolean cacheableChecked;
     private boolean neverLazy;
 
@@ -541,13 +543,15 @@ public abstract class Query extends Prepared {
                 (session.isLazyQueryExecution() && !neverLazy)) {
             return queryWithoutCacheLazyCheck(limit, target);
         }
+        long ownChangesLogId = isUpdatedInCurrentTransaction() ? session.getOwnChangesLogId() : 0L;
         boolean isStable = session.getTransaction().getIsolationLevel() != IsolationLevel.READ_UNCOMMITTED
-                            && !isUpdatedInCurrentTransaction();
+                            && ownChangesLogId >= 0L;
         Value[] params = getParameterValues();
         long now = session.getStatementModificationDataId();
         long maxDataModificationId = getMaxDataModificationId();
         if (lastResult != null && !lastResult.isClosed()
                 && isStable && maxDataModificationId <= lastEvaluated
+                && isSameOwnChanges(ownChangesLogId)
                 && limit == lastLimit && sameParameters(params, lastParameters)
                 && Arrays.equals(inPredicateSortTypes, lastInPredicateSortTypes)) {
             lastResult = lastResult.createShallowCopy(session);
@@ -566,6 +570,8 @@ public abstract class Query extends Prepared {
             lastInPredicateSortTypes = inPredicateSortTypes;
             lastEvaluated = now;
             lastLimit = limit;
+            lastSequenceNum = session.getTransaction().getSequenceNum();
+            lastOwnChangesLogId = ownChangesLogId;
         } else {
             resetLastResult();
         }
@@ -594,12 +600,14 @@ public abstract class Query extends Prepared {
         if (getNoCache() || !getDatabase().getOptimizeReuseResults()) {
             return executeExists();
         }
+        long ownChangesLogId = isUpdatedInCurrentTransaction() ? session.getOwnChangesLogId() : 0L;
         boolean isStable = session.getTransaction().getIsolationLevel() != IsolationLevel.READ_UNCOMMITTED
-                            && !isUpdatedInCurrentTransaction();
+                            && ownChangesLogId >= 0L;
         Value[] params = getParameterValues();
         long now = session.getStatementModificationDataId(), maxDataModificationId = getMaxDataModificationId();
         if (lastExists != null
                 && isStable && maxDataModificationId <= lastEvaluated
+                && isSameOwnChanges(ownChangesLogId)
                 && sameParameters(params, lastParameters)) {
             return lastExists;
         }
@@ -608,6 +616,8 @@ public abstract class Query extends Prepared {
             lastParameters = params;
             lastExists = exists;
             lastEvaluated = now;
+            lastSequenceNum = session.getTransaction().getSequenceNum();
+            lastOwnChangesLogId = ownChangesLogId;
         } else {
             resetLastResult();
         }
@@ -625,6 +635,18 @@ public abstract class Query extends Prepared {
             }
         }
         return false;
+    }
+
+    /**
+     * A result with uncommitted changes of a transaction may be reused only by
+     * the same transaction at the same undo log id. A rollback to a savepoint
+     * can return to an undo log id with other changes, but it also advances
+     * the modification ids of the changed tables. Results without such changes
+     * have undo log id 0 and may be reused by any transaction.
+     */
+    private boolean isSameOwnChanges(long ownChangesLogId) {
+        return ownChangesLogId == lastOwnChangesLogId
+                && (ownChangesLogId == 0L || session.getTransaction().getSequenceNum() == lastSequenceNum);
     }
 
     private boolean executeExists() {

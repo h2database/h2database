@@ -156,7 +156,7 @@ public class TableLink extends Table {
                     int scale = rs.getInt("DECIMAL_DIGITS");
                     scale = convertScale(sqlType, scale);
                     int type = DataType.convertSQLTypeToValueType(sqlType, sqlTypeName);
-                    Column col = new Column(n, TypeInfo.getTypeInfo(type, precision, scale, null), this, i++);
+                    Column col = new Column(n, getColumnType(type, precision, scale), this, i++);
                     columnList.add(col);
                     columnMap.put(n, col);
                 }
@@ -192,7 +192,7 @@ public class TableLink extends Table {
                     int scale = rsMeta.getScale(i + 1);
                     scale = convertScale(sqlType, scale);
                     int type = DataType.getValueTypeFromResultSet(rsMeta, i + 1);
-                    Column col = new Column(n, TypeInfo.getTypeInfo(type, precision, scale, null), this, i++);
+                    Column col = new Column(n, getColumnType(type, precision, scale), this, i++);
                     columnList.add(col);
                     columnMap.put(n, col);
                 }
@@ -291,6 +291,12 @@ public class TableLink extends Table {
         if (indexName != null) {
             addIndex(list, uniqueColumnCount, indexType);
         }
+    }
+
+    private static TypeInfo getColumnType(int type, long precision, int scale) {
+        // JDBC meta data doesn't provide the element type of an array
+        return type == Value.ARRAY ? TypeInfo.TYPE_ARRAY_UNKNOWN
+                : TypeInfo.getTypeInfo(type, precision, scale, null);
     }
 
     private static long convertPrecision(int sqlType, long precision) {

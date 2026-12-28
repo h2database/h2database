@@ -63,8 +63,7 @@ public final class User extends RightOwner {
             if (userPasswordHash.length == 0) {
                 salt = passwordHash = userPasswordHash;
             } else {
-                salt = new byte[Constants.SALT_LEN];
-                MathUtils.randomBytes(salt);
+                salt = MathUtils.secureRandomBytes(Constants.SALT_LEN);
                 passwordHash = SHA256.getHashWithSalt(userPasswordHash, salt);
             }
         }

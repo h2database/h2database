@@ -74,7 +74,7 @@ public class SingleFileStore extends RandomAccessStore {
      *  @param fileName the file name
      * @param readOnly whether the file should only be opened in read-only mode,
      *            even if the file is writable
-     * @param encryptionKey the encryption key, or null if encryption is not
+     * @param encryptionKey the encryption key, or null if encryption is not used
      */
     @Override
     public void open(String fileName, boolean readOnly, char[] encryptionKey) {
@@ -213,36 +213,57 @@ public class SingleFileStore extends RandomAccessStore {
         }
     }
 
-    @Override
-    public void backup(ZipOutputStream out) throws IOException {
-        boolean before = isSpaceReused();
-        setReuseSpace(false);
-        try {
-            backupFile(out, getFileName(), originalFileChannel != null ? originalFileChannel : fileChannel);
-        } finally {
-            setReuseSpace(before);
-        }
-    }
-
-    private static void backupFile(ZipOutputStream out, String fileName, FileChannel in) throws IOException {
-        String f = FilePath.get(fileName).toRealPath().getName();
-        f = correctFileName(f);
-        out.putNextEntry(new ZipEntry(f));
-        IOUtils.copy(in, out);
-        out.closeEntry();
-    }
-
     /**
-     * Fix the file name, replacing backslash with slash.
-     *
-     * @param f the file name
-     * @return the corrected file name
+     * Backup the store content to the given output stream.
+     * Concurrent backup operations are serialized on this FileStore monitor, and such usage is strongly discouraged.
+     * This is because during backup, store is not reusing disk space (append only mode),
+     * and in presence of heavy updates, it may lead to an uncontrolled file growth.
+     * @param out the output stream
+     * @throws IOException on I/O exception
      */
-    public static String correctFileName(String f) {
-        f = f.replace('\\', '/');
-        if (f.startsWith("/")) {
-            f = f.substring(1);
+    @Override
+    public synchronized void backup(ZipOutputStream out) throws IOException {
+        String f = FilePath.correctFileName(FilePath.get(getFileName()).toRealPath().getName());
+        out.putNextEntry(new ZipEntry(f));
+        boolean encrypted = originalFileChannel != null;
+        FileChannel in = encrypted ? originalFileChannel : fileChannel;
+        int headerSize = HEADER_SIZE + (encrypted ? FileEncrypt.HEADER_LENGTH : 0);
+        boolean spaceReused = isSpaceReused();
+        try {
+            // this will pause and flush chunks pipeline and stop space reuse,
+            // to ensure no writes will happen in the middle of the file,
+            // only appends and header overwrites, but header will be copied by then
+            // with "clean shutdown" mark inserted
+            ByteBuffer buf = ByteBuffer.allocate(headerSize);
+            long bytesToCopy = mvStore.executeFilestoreOperation(() -> {
+                boolean wasSpaceReused = setReuseSpace(false);
+                try {
+                    // header can not be just written to output stream, with appropriate mark,
+                    // but has to be copied from the data file, in case when file is encrypted
+                    writeCleanShutdownMark();
+                    DataUtils.readFully(in, 0, buf);
+                    return ((getFileLengthInUse() - HEADER_SIZE) << 1) | (wasSpaceReused ? 1 : 0);
+                } finally {
+                    removeCleanShutdownMark();
+                }
+            });
+            spaceReused = (bytesToCopy & 1) != 0;
+            bytesToCopy >>>= 1;
+
+            int headerBytesRead = buf.limit();
+            if (headerBytesRead != headerSize) {
+                throw new IOException("Can't read store header, read only : " + headerBytesRead + " bytes");
+            }
+            out.write(buf.array(), 0, headerSize);
+
+            // files main body is copied without any locks held
+            long copied = IOUtils.copy(in, out, headerSize, bytesToCopy);
+            if (copied != bytesToCopy) {
+                throw new IOException("Unexpected size of backup data: " + copied + ", expected: " + bytesToCopy);
+            }
+        } finally {
+            setReuseSpace(spaceReused);
         }
-        return f;
+        out.closeEntry();
     }
 }

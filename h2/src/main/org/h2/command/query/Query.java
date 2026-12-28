@@ -11,9 +11,12 @@ import static org.h2.util.HasSQL.DEFAULT_SQL_FLAGS;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.Set;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandInterface;
@@ -38,6 +41,7 @@ import org.h2.table.CTE;
 import org.h2.table.Column;
 import org.h2.table.ColumnResolver;
 import org.h2.table.DerivedTable;
+import org.h2.table.QueryExpressionTable;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
 import org.h2.util.StringUtils;
@@ -152,6 +156,8 @@ public abstract class Query extends Prepared {
     private Boolean lastExists;
     private Value[] lastParameters;
     private int[] lastInPredicateSortTypes;
+    private long lastSequenceNum;
+    private long lastOwnChangesLogId;
     private boolean cacheableChecked;
     private boolean neverLazy;
 
@@ -453,6 +459,14 @@ public abstract class Query extends Prepared {
     }
 
     @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        if (sort != null) {
+            sort.setSession(currentSession);
+        }
+    }
+
+    @Override
     public boolean isQuery() {
         return true;
     }
@@ -529,13 +543,15 @@ public abstract class Query extends Prepared {
                 (session.isLazyQueryExecution() && !neverLazy)) {
             return queryWithoutCacheLazyCheck(limit, target);
         }
+        long ownChangesLogId = isUpdatedInCurrentTransaction() ? session.getOwnChangesLogId() : 0L;
         boolean isStable = session.getTransaction().getIsolationLevel() != IsolationLevel.READ_UNCOMMITTED
-                            && !isUpdatedInCurrentTransaction();
+                            && ownChangesLogId >= 0L;
         Value[] params = getParameterValues();
         long now = session.getStatementModificationDataId();
         long maxDataModificationId = getMaxDataModificationId();
         if (lastResult != null && !lastResult.isClosed()
                 && isStable && maxDataModificationId <= lastEvaluated
+                && isSameOwnChanges(ownChangesLogId)
                 && limit == lastLimit && sameParameters(params, lastParameters)
                 && Arrays.equals(inPredicateSortTypes, lastInPredicateSortTypes)) {
             lastResult = lastResult.createShallowCopy(session);
@@ -554,6 +570,8 @@ public abstract class Query extends Prepared {
             lastInPredicateSortTypes = inPredicateSortTypes;
             lastEvaluated = now;
             lastLimit = limit;
+            lastSequenceNum = session.getTransaction().getSequenceNum();
+            lastOwnChangesLogId = ownChangesLogId;
         } else {
             resetLastResult();
         }
@@ -582,12 +600,14 @@ public abstract class Query extends Prepared {
         if (getNoCache() || !getDatabase().getOptimizeReuseResults()) {
             return executeExists();
         }
+        long ownChangesLogId = isUpdatedInCurrentTransaction() ? session.getOwnChangesLogId() : 0L;
         boolean isStable = session.getTransaction().getIsolationLevel() != IsolationLevel.READ_UNCOMMITTED
-                            && !isUpdatedInCurrentTransaction();
+                            && ownChangesLogId >= 0L;
         Value[] params = getParameterValues();
         long now = session.getStatementModificationDataId(), maxDataModificationId = getMaxDataModificationId();
         if (lastExists != null
                 && isStable && maxDataModificationId <= lastEvaluated
+                && isSameOwnChanges(ownChangesLogId)
                 && sameParameters(params, lastParameters)) {
             return lastExists;
         }
@@ -596,6 +616,8 @@ public abstract class Query extends Prepared {
             lastParameters = params;
             lastExists = exists;
             lastEvaluated = now;
+            lastSequenceNum = session.getTransaction().getSequenceNum();
+            lastOwnChangesLogId = ownChangesLogId;
         } else {
             resetLastResult();
         }
@@ -604,9 +626,7 @@ public abstract class Query extends Prepared {
     }
 
     private boolean isUpdatedInCurrentTransaction() {
-        HashSet<DbObject> dependencies = new HashSet<>();
-        collectDependencies(dependencies);
-        for (DbObject dependency : dependencies) {
+        for (DbObject dependency : getResultDependencies()) {
             if (dependency instanceof Table) {
                 Table table = (Table) dependency;
                 if (session.isUpdatedInCurrentTransaction(table)) {
@@ -615,6 +635,18 @@ public abstract class Query extends Prepared {
             }
         }
         return false;
+    }
+
+    /**
+     * A result with uncommitted changes of a transaction may be reused only by
+     * the same transaction at the same undo log id. A rollback to a savepoint
+     * can return to an undo log id with other changes, but it also advances
+     * the modification ids of the changed tables. Results without such changes
+     * have undo log id 0 and may be reused by any transaction.
+     */
+    private boolean isSameOwnChanges(long ownChangesLogId) {
+        return ownChangesLogId == lastOwnChangesLogId
+                && (ownChangesLogId == 0L || session.getTransaction().getSequenceNum() == lastSequenceNum);
     }
 
     private boolean executeExists() {
@@ -1155,6 +1187,40 @@ public abstract class Query extends Prepared {
         isEverything(visitor);
     }
 
+    private HashSet<DbObject> getResultDependencies() {
+        HashSet<DbObject> dependencies = new HashSet<>();
+        collectDependencies(dependencies);
+        ArrayList<QueryExpressionTable> pending = new ArrayList<>();
+        for (DbObject dependency : dependencies) {
+            if (dependency instanceof QueryExpressionTable) {
+                pending.add((QueryExpressionTable) dependency);
+            }
+        }
+        if (!pending.isEmpty()) {
+            // Schema dependencies omit nested views, but their tables affect cached results.
+            HashSet<DbObject> nestedDependencies = new HashSet<>();
+            // Different transient query tables can share the same object ID.
+            Set<QueryExpressionTable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            visited.addAll(pending);
+            for (int i = 0; i < pending.size(); i++) {
+                Query query = pending.get(i).getQuery();
+                if (query == null) {
+                    continue;
+                }
+                query.collectDependencies(nestedDependencies);
+                for (DbObject dependency : nestedDependencies) {
+                    dependencies.add(dependency);
+                    if (dependency instanceof QueryExpressionTable
+                            && visited.add((QueryExpressionTable) dependency)) {
+                        pending.add((QueryExpressionTable) dependency);
+                    }
+                }
+                nestedDependencies.clear();
+            }
+        }
+        return dependencies;
+    }
+
     /**
      * Check if this query will always return the same value and has no side
      * effects.
@@ -1184,9 +1250,7 @@ public abstract class Query extends Prepared {
     }
 
     public void invalidateCachedResult(Table reason) {
-        HashSet<DbObject> dependencies = new HashSet<>();
-        collectDependencies(dependencies);
-        if (dependencies.contains(reason)) {
+        if (getResultDependencies().contains(reason)) {
             resetLastResult();
         }
     }

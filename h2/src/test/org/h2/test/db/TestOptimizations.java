@@ -82,6 +82,10 @@ public class TestOptimizations extends TestDb {
         }
         testQueryCache(true);
         testQueryCache(false);
+        testNestedViewQueryCache();
+        testNestedInQueryCache();
+        testUncommittedQueryCache();
+        testStatementSnapshotQueryCache();
         testIn();
         testMinMaxCountOptimization(true);
         testMinMaxCountOptimization(false);
@@ -892,6 +896,125 @@ public class TestOptimizations extends TestDb {
         assertEquals(2, rs2.getInt(1));
 
         conn.close();
+    }
+
+    private void testNestedViewQueryCache() throws SQLException {
+        deleteDb("optimizations");
+        try (Connection conn = getConnection("optimizations");
+                Statement stat = conn.createStatement()) {
+            stat.execute("SET OPTIMIZE_REUSE_RESULTS 1");
+            stat.execute("CREATE TABLE BASE_TABLE (ID INT)");
+            stat.execute("CREATE VIEW INNER_VIEW AS "
+                    + "SELECT ID, COUNT(*) AS CNT FROM BASE_TABLE GROUP BY ID");
+            stat.execute("CREATE VIEW OUTER_VIEW AS SELECT ID, CNT FROM INNER_VIEW");
+            stat.execute("CREATE VIEW DERIVED_VIEW AS SELECT CNT FROM (SELECT CNT FROM OUTER_VIEW) D");
+            stat.execute("INSERT INTO BASE_TABLE VALUES (1)");
+            conn.setAutoCommit(false);
+            try (PreparedStatement prep = conn.prepareStatement(
+                    "SELECT CNT FROM OUTER_VIEW WHERE ID = 1");
+                    PreparedStatement exists = conn.prepareStatement(
+                        "SELECT EXISTS(SELECT 1 FROM DERIVED_VIEW WHERE CNT > 1)")) {
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(1, rs.getInt(1));
+                }
+                try (ResultSet rs = exists.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertFalse(rs.getBoolean(1));
+                }
+                stat.execute("INSERT INTO BASE_TABLE VALUES (1)");
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(2, rs.getInt(1));
+                }
+                try (ResultSet rs = exists.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertTrue(rs.getBoolean(1));
+                }
+                conn.rollback();
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(1, rs.getInt(1));
+                }
+            }
+        }
+    }
+
+    private void testNestedInQueryCache() throws SQLException {
+        deleteDb("optimizations");
+        try (Connection conn = getConnection("optimizations");
+                Statement stat = conn.createStatement()) {
+            stat.execute("SET OPTIMIZE_REUSE_RESULTS 1");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, PARENT INT)");
+            conn.setAutoCommit(false);
+            stat.execute("INSERT INTO TEST SELECT X, X - 1 FROM SYSTEM_RANGE(1, 20)");
+            String sql = "SELECT ID FROM TEST";
+            for (int i = 0; i < 6; i++) {
+                sql = "SELECT ID FROM TEST WHERE PARENT IN (" + sql + ')';
+            }
+            // Issue #4318: without reuse of subquery results this takes minutes
+            stat.setQueryTimeout(10);
+            assertResult("14", stat, "SELECT COUNT(*) FROM (" + sql + ')');
+        }
+    }
+
+    private void testUncommittedQueryCache() throws SQLException {
+        deleteDb("optimizations");
+        try (Connection conn = getConnection("optimizations");
+                Connection conn2 = getConnection("optimizations");
+                Statement stat = conn.createStatement();
+                Statement stat2 = conn2.createStatement()) {
+            stat.execute("SET OPTIMIZE_REUSE_RESULTS 1");
+            stat.execute("CREATE TABLE PARENT(ID INT PRIMARY KEY)");
+            stat.execute("CREATE TABLE CHILD(PARENT_ID INT CHECK (PARENT_ID IN (SELECT ID FROM PARENT)))");
+            conn.setAutoCommit(false);
+            stat.execute("INSERT INTO PARENT VALUES 1");
+            stat.execute("SAVEPOINT S");
+            try (PreparedStatement prep = conn.prepareStatement(
+                    "SELECT EXISTS(SELECT 1 FROM PARENT WHERE ID = 2)")) {
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertFalse(rs.getBoolean(1));
+                }
+                stat.execute("INSERT INTO PARENT VALUES 2");
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertTrue(rs.getBoolean(1));
+                }
+                // The undo log id is the same as before the rollback, but the rows are not
+                stat.execute("ROLLBACK TO SAVEPOINT S");
+                stat.execute("INSERT INTO PARENT VALUES 3");
+                try (ResultSet rs = prep.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertFalse(rs.getBoolean(1));
+                }
+            }
+            stat.execute("INSERT INTO CHILD VALUES 3");
+            assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat2).execute("INSERT INTO CHILD VALUES 3");
+            conn.rollback();
+            // Both transactions have the same number of changes, so their undo log ids are equal
+            conn2.setAutoCommit(false);
+            stat.execute("INSERT INTO PARENT VALUES 1");
+            stat2.execute("INSERT INTO PARENT VALUES 2");
+            stat.execute("INSERT INTO CHILD VALUES 1");
+            assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat2).execute("INSERT INTO CHILD VALUES 1");
+        }
+    }
+
+    private void testStatementSnapshotQueryCache() throws SQLException {
+        deleteDb("optimizations");
+        try (Connection conn = getConnection("optimizations");
+                Statement stat = conn.createStatement()) {
+            stat.execute("SET OPTIMIZE_REUSE_RESULTS 1");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY)");
+            stat.execute("CREATE VIEW V AS SELECT ID FROM TEST");
+            conn.setAutoCommit(false);
+            stat.execute("INSERT INTO TEST VALUES 1");
+            // The subquery reads the statement snapshot, without the row 2 that MERGE inserts first
+            stat.execute("MERGE INTO TEST USING (VALUES 2, 1) S(X) ON TEST.ID = S.X + 100 "
+                    + "WHEN NOT MATCHED AND S.X NOT IN (SELECT ID FROM V) THEN INSERT VALUES (S.X)");
+            assertResult("2", stat, "SELECT COUNT(*) FROM SYSTEM_RANGE(1, 3) WHERE X IN (SELECT ID FROM V)");
+        }
     }
 
     private void testMinMaxCountOptimization(boolean memory)

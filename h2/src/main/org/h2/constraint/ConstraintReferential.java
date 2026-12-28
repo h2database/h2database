@@ -411,7 +411,7 @@ public class ConstraintReferential extends Constraint {
             // TODO multithreaded kernel: this works only if nobody else updates
             // this or the ref table at the same time
             skipOwnTable = true;
-            prep.update();
+            prep.getSession().executeReferentialAction(prep);
         } finally {
             skipOwnTable = false;
         }

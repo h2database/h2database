@@ -1057,6 +1057,106 @@ SELECT * FROM TA CROSS JOIN TD NATURAL JOIN TC;
 DROP TABLE TA, TB, TC, TD;
 > ok
 
+-- RIGHT JOIN common columns of a table that already has common columns of a previous join
+
+CREATE TABLE TA(ID INT, K INT, X INT) AS VALUES (1, 5, 10), (2, 6, 20);
+> ok
+
+CREATE TABLE TB(K INT, Y INT) AS VALUES (5, 500);
+> ok
+
+CREATE TABLE TC(Z VARCHAR, ID INT) AS VALUES ('c1', 1), ('c3', 3);
+> ok
+
+CREATE TABLE TD(K INT, W INT) AS VALUES (6, 600), (7, 700);
+> ok
+
+SELECT ID, K, Z FROM TA LEFT JOIN TB USING (K) RIGHT JOIN TC USING (ID) ORDER BY Z;
+> ID K    Z
+> -- ---- --
+> 1  5    c1
+> 3  null c3
+> rows (ordered): 2
+
+SELECT * FROM TA LEFT JOIN TB USING (K) RIGHT JOIN TC USING (ID) ORDER BY Z;
+> K    ID X    Y    Z
+> ---- -- ---- ---- --
+> 5    1  10   500  c1
+> null 3  null null c3
+> rows (ordered): 2
+
+SELECT ID, K, Z FROM TA NATURAL LEFT JOIN TB NATURAL RIGHT JOIN TC ORDER BY Z;
+> ID K    Z
+> -- ---- --
+> 1  5    c1
+> 3  null c3
+> rows (ordered): 2
+
+SELECT ID, K, Z, W FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (K) ORDER BY W;
+> ID   K Z    W
+> ---- - ---- ---
+> null 6 null 600
+> null 7 null 700
+> rows (ordered): 2
+
+DROP TABLE TA, TB, TC, TD;
+> ok
+
+-- Join on a common column of a previous RIGHT JOIN
+
+CREATE TABLE TA(ID INT, K INT) AS VALUES (1, 5), (2, 6);
+> ok
+
+CREATE TABLE TC(ID INT, Z INT) AS VALUES (1, 10), (3, 30);
+> ok
+
+CREATE TABLE TD(ID INT, W INT) AS VALUES (3, 100), (9, 900);
+> ok
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (ID) ORDER BY W;
+> ID Z    W
+> -- ---- ---
+> 3  30   100
+> 9  null 900
+> rows (ordered): 2
+
+SELECT * FROM TA RIGHT JOIN TC USING (ID) RIGHT JOIN TD USING (ID) ORDER BY W;
+> ID K    Z    W
+> -- ---- ---- ---
+> 3  null 30   100
+> 9  null null 900
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) LEFT JOIN TD USING (ID) ORDER BY ID;
+> ID Z  W
+> -- -- ----
+> 1  10 null
+> 3  30 100
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA RIGHT JOIN TC USING (ID) JOIN TD USING (ID);
+> ID Z  W
+> -- -- ---
+> 3  30 100
+> rows: 1
+
+SELECT ID, Z, W FROM TA NATURAL RIGHT JOIN TC NATURAL RIGHT JOIN TD ORDER BY W;
+> ID Z    W
+> -- ---- ---
+> 3  30   100
+> 9  null 900
+> rows (ordered): 2
+
+SELECT ID, Z, W FROM TA NATURAL RIGHT JOIN TC NATURAL LEFT JOIN TD ORDER BY ID;
+> ID Z  W
+> -- -- ----
+> 1  10 null
+> 3  30 100
+> rows (ordered): 2
+
+DROP TABLE TA, TC, TD;
+> ok
+
 SELECT *
     FROM (VALUES(1, 'A'), (2, 'B')) T1(A, B)
     JOIN (VALUES(2, 'C'), (3, 'D')) T2(A, C) USING (A);
@@ -1333,4 +1433,146 @@ DROP SCHEMA S2 CASCADE;
 > ok
 
 DROP TABLE A, B;
+> ok
+
+CREATE TABLE A(A INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+CREATE TABLE B(B INT) AS SELECT 1;
+> ok
+
+-- A correlation name of a parenthesized joined table is an alias of the
+-- whole joined result.
+
+SELECT X.* FROM (A INNER JOIN B ON B = A) X;
+> A B
+> - -
+> 1 1
+> rows: 1
+
+SELECT X.* FROM (A LEFT OUTER JOIN B ON B = A) X;
+> A B
+> - ----
+> 1 1
+> 2 null
+> rows: 2
+
+CREATE TABLE C(C INT) AS SELECT X FROM SYSTEM_RANGE(1, 2);
+> ok
+
+SELECT X.* FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X;
+> A A C
+> - - -
+> 1 1 1
+> 2 2 2
+> rows: 2
+
+SELECT * FROM (A INNER JOIN (A A2 INNER JOIN C ON C.C = A2.A) ON A.A = A2.A) X(V1, V2, V3);
+> V1 V2 V3
+> -- -- --
+> 1  1  1
+> 2  2  2
+> rows: 2
+
+DROP TABLE A, B, C;
+> ok
+
+-- Issue #4364: WHERE must not access an array for rows rejected by ON.
+CREATE TABLE ITEM(ID INT PRIMARY KEY, TAGS INT ARRAY);
+> ok
+
+INSERT INTO ITEM VALUES (1, ARRAY[1, 2, 3]);
+> update count: 1
+
+SELECT I.ID, I.TAGS FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.TAGS[T.X] > 5;
+> ID TAGS
+> -- ----
+> rows: 0
+
+SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.TAGS[T.X] = 2;
+>> 1
+
+SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.ID = 1 AND I.TAGS[T.X] > 1 AND I.TAGS[T.X] < 3;
+>> 1
+
+SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.TAGS[T.X] = 2 OR T.X = 3;
+> ID
+> --
+> 1
+> 1
+> rows: 2
+
+-- Independent conjuncts can still be used as index bounds.
+EXPLAIN SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.ID = 1 AND I.TAGS[T.X] = 2;
+>> SELECT "I"."ID" FROM "PUBLIC"."ITEM" "I" /* PUBLIC.PRIMARY_KEY_2: ID = 1 */ /* WHERE I.ID = 1 */ INNER JOIN SYSTEM_RANGE(1, 1000) "T" /* range index: X <= COALESCE(CARDINALITY(I.TAGS), 0) */ ON COALESCE(CARDINALITY("I"."TAGS"), 0) >= "T"."X" WHERE ("I"."ID" = 1) AND ("I"."TAGS"["T"."X"] = 2)
+
+SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    WHERE I.TAGS[T.X + 1] = 2;
+> exception ARRAY_ELEMENT_ERROR_2
+
+CREATE TABLE IDX(X INT PRIMARY KEY) AS SELECT X FROM SYSTEM_RANGE(1, 4);
+> ok
+
+-- The same guard can protect a later ON condition.
+SELECT I.ID FROM ITEM I
+    JOIN SYSTEM_RANGE(1, 1000) T ON COALESCE(CARDINALITY(I.TAGS), 0) >= T.X
+    JOIN IDX S ON I.TAGS[T.X] = S.X WHERE S.X = 2;
+>> 1
+
+-- A filter on T or a search bound for I must not bypass the join.
+SELECT I.ID FROM IDX T JOIN ITEM I ON I.ID = T.X WHERE ARRAY[1, 2][T.X] = 1;
+>> 1
+
+SELECT I.ID FROM IDX T JOIN ITEM I ON I.ID = T.X WHERE ARRAY[1, 2][T.X] = I.ID;
+>> 1
+
+-- The safety check runs before a VALUES subquery is prepared.
+SELECT I.ID FROM ITEM I JOIN IDX T ON T.X IN (VALUES (I.ID));
+>> 1
+
+SELECT I.ID FROM ITEM I JOIN IDX T ON I.ID = T.X WHERE (VALUES (T.X)) = 1;
+>> 1
+
+SELECT I.ID FROM ITEM I JOIN IDX T ON I.ID = T.X WHERE T.* IS NULL;
+> exception SYNTAX_ERROR_1
+
+CREATE TABLE E(K INT PRIMARY KEY, S VARCHAR(8)) AS VALUES (0, 'abc'), (2, '3');
+> ok
+
+SELECT I.ID FROM ITEM I JOIN E ON COALESCE(K, 0) <> 0 WHERE 6 / K = 3;
+>> 1
+
+SELECT I.ID FROM ITEM I JOIN E ON COALESCE(K, 0) <> 0 WHERE MOD(6, K) = 0;
+>> 1
+
+SELECT I.ID FROM ITEM I JOIN E ON COALESCE(K, 0) <> 0 WHERE CAST(S AS INT) = 3;
+>> 1
+
+INSERT INTO ITEM VALUES (2, NULL);
+> update count: 1
+
+SELECT I.ID FROM ITEM I JOIN SYSTEM_RANGE(1, 4) T ON T.X <= CARDINALITY(I.TAGS)
+    WHERE I.TAGS[T.X] = 2;
+>> 1
+
+SELECT I.ID FROM ITEM I JOIN SYSTEM_RANGE(1, 4) T ON T.X >= CARDINALITY(I.TAGS)
+    WHERE I.TAGS[1] = 1;
+> ID
+> --
+> 1
+> 1
+> rows: 2
+
+DROP TABLE E, IDX, ITEM;
 > ok

@@ -5,8 +5,9 @@
  */
 package org.h2.expression.condition;
 
+import java.util.ArrayList;
+
 import org.h2.engine.SessionLocal;
-import org.h2.expression.ArrayElementReference;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.TypedValueExpression;
@@ -14,6 +15,7 @@ import org.h2.expression.ValueExpression;
 import org.h2.message.DbException;
 import org.h2.table.ColumnResolver;
 import org.h2.table.TableFilter;
+import org.h2.util.Utils;
 import org.h2.value.Value;
 import org.h2.value.ValueBoolean;
 import org.h2.value.ValueNull;
@@ -86,6 +88,33 @@ public class ConditionAndOr extends Condition {
         }
     }
 
+    /**
+     * Extract the conjuncts that can be used as index or filter conditions
+     * before all joins have been evaluated.
+     *
+     * @param condition the WHERE condition
+     * @return the early condition, or null if none is safe
+     */
+    public static Expression getEarlyCondition(Expression condition) {
+        if (condition.isEverything(ExpressionVisitor.SAFE_TO_EVALUATE_EARLY_VISITOR)) {
+            return condition;
+        }
+        if (condition instanceof ConditionAndOr && ((ConditionAndOr) condition).andOrType == AND
+                || condition instanceof ConditionAndOrN && ((ConditionAndOrN) condition).getAndOrType() == AND) {
+            ArrayList<Expression> safe = Utils.newSmallArrayList();
+            for (int i = 0, count = condition.getSubexpressionCount(); i < count; i++) {
+                Expression e = getEarlyCondition(condition.getSubexpression(i));
+                if (e != null) {
+                    safe.add(e);
+                }
+            }
+            if (!safe.isEmpty()) {
+                return safe.size() == 1 ? safe.get(0) : new ConditionAndOrN(AND, safe);
+            }
+        }
+        return null;
+    }
+
     @Override
     public Expression getNotIfPossible(SessionLocal session) {
         // (NOT (A OR B)): (NOT(A) AND NOT(B))
@@ -138,13 +167,6 @@ public class ConditionAndOr extends Condition {
         right = right.optimize(session);
         int lc = left.getCost(), rc = right.getCost();
         if (rc < lc) {
-            Expression t = left;
-            left = right;
-            right = t;
-        }
-        // For AND, evaluate sides that may raise ARRAY_ELEMENT_ERROR after safer
-        // short-circuit guards (e.g. cardinality check before a[i]). See #4364.
-        if (andOrType == AND && mayRaiseArrayElementError(left) && !mayRaiseArrayElementError(right)) {
             Expression t = left;
             left = right;
             right = t;
@@ -335,28 +357,6 @@ public class ConditionAndOr extends Condition {
         default:
             throw new IndexOutOfBoundsException();
         }
-    }
-
-    /**
-     * Whether evaluating this expression may raise {@code ARRAY_ELEMENT_ERROR}
-     * for an out-of-range SQL array index (JSON accessors return null instead).
-     *
-     * @param expression the expression
-     * @return true if array element access may raise
-     */
-    static boolean mayRaiseArrayElementError(Expression expression) {
-        if (expression instanceof ArrayElementReference) {
-            Expression array = expression.getSubexpression(0);
-            int type = array.getType().getValueType();
-            return type == Value.ARRAY || type == Value.NULL || type == Value.UNKNOWN;
-        }
-        int count = expression.getSubexpressionCount();
-        for (int i = 0; i < count; i++) {
-            if (mayRaiseArrayElementError(expression.getSubexpression(i))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

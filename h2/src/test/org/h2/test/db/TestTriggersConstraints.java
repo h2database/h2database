@@ -20,6 +20,7 @@ import javax.script.ScriptEngineManager;
 
 import org.h2.api.ErrorCode;
 import org.h2.api.Trigger;
+import org.h2.engine.IsolationLevel;
 import org.h2.message.DbException;
 import org.h2.test.TestBase;
 import org.h2.test.TestDb;
@@ -48,6 +49,11 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
     @Override
     public void test() throws Exception {
         deleteDb("trigger");
+        testReferentialDeleteSetDefault();
+        testReferentialActionIsolation();
+        testReferentialActionWithLazySource();
+        testReferentialActionWithTrigger();
+        testSelfReferentialUpdate();
         testWrongDataType();
         testTriggerDeadlock();
         testTriggerAdapter();
@@ -61,10 +67,144 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         testTriggers();
         testConstraints();
         testCheckConstraints();
+        testUniqueConstraintViolationMessage();
         testCheckConstraintErrorMessage();
         testMultiPartForeignKeys();
         testConcurrent();
         deleteDb("trigger");
+    }
+
+    private void testSelfReferentialUpdate() throws SQLException {
+        for (IsolationLevel isolation : IsolationLevel.values()) {
+            for (String type : new String[] { "INTEGER", "BIGINT" }) {
+                for (String action : new String[] { "CASCADE", "SET NULL" }) {
+                    deleteDb("selfReference");
+                    String[][] expected = { { "11", null },
+                            { "12", action.equals("CASCADE") ? "11" : null } };
+                    try (Connection conn = getConnection("selfReference")) {
+                        Statement stat = conn.createStatement();
+                        stat.execute("CREATE TABLE TEST(ID " + type + " PRIMARY KEY, PARENT " + type
+                                + " REFERENCES TEST(ID) ON UPDATE " + action + ")");
+                        stat.execute("INSERT INTO TEST VALUES(1, NULL)");
+                        stat.execute("INSERT INTO TEST VALUES(2, 1)");
+                        conn.setTransactionIsolation(isolation.getJdbc());
+                        conn.setAutoCommit(false);
+                        assertEquals(2, stat.executeUpdate("UPDATE TEST SET ID = ID + 10"));
+                        assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"), expected);
+                        conn.rollback();
+                        assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"),
+                                new String[][] { { "1", null }, { "2", "1" } });
+                        assertEquals(2, stat.executeUpdate("UPDATE TEST SET ID = ID + 10"));
+                        conn.commit();
+                        assertThrows(ErrorCode.REFERENTIAL_INTEGRITY_VIOLATED_PARENT_MISSING_1, stat)
+                                .execute("INSERT INTO TEST VALUES(13, 1)");
+                        conn.rollback();
+                    }
+                    if (!config.memory) {
+                        try (Connection conn = getConnection("selfReference")) {
+                            Statement stat = conn.createStatement();
+                            assertResultSetOrdered(stat.executeQuery("SELECT * FROM TEST ORDER BY ID"), expected);
+                        }
+                    }
+                }
+            }
+        }
+        deleteDb("selfReference");
+    }
+
+    private void testReferentialActionWithLazySource() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("SET LAZY_QUERY_EXECUTION TRUE");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, PARENT INT REFERENCES TEST(ID) ON UPDATE CASCADE, "
+                    + "N INT, COPIED INT)");
+            stat.execute("CREATE INDEX I_N ON TEST(N)");
+            stat.execute("INSERT INTO TEST VALUES(1, NULL, 1, NULL), (2, 1, 2, NULL), (3, 1, 3, NULL)");
+            assertEquals(3, stat.executeUpdate("MERGE INTO TEST D USING "
+                    + "(SELECT ID, PARENT FROM TEST USE INDEX(I_N) WHERE N > 0) S ON D.ID = S.ID "
+                    + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.COPIED = S.PARENT"));
+            assertResultSetOrdered(stat.executeQuery("SELECT ID, PARENT, COPIED FROM TEST ORDER BY ID"),
+                    new String[][] { { "11", null, null }, { "12", "11", "1" }, { "13", "11", "1" } });
+            stat.execute("DROP TABLE TEST");
+        }
+    }
+
+    private void testReferentialActionWithTrigger() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE P(ID INT PRIMARY KEY, N BIGINT)");
+            stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT REFERENCES P(ID) ON UPDATE CASCADE)");
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY) AS SELECT X FROM SYSTEM_RANGE(1, 100)");
+            stat.execute("INSERT INTO P VALUES(1, NULL), (2, NULL)");
+            stat.execute("INSERT INTO C VALUES(1, 1), (2, 2)");
+            stat.execute("CREATE TRIGGER T AFTER UPDATE ON C FOR EACH ROW CALL '"
+                    + DeleteTrigger.class.getName() + '\'');
+            conn.setAutoCommit(false);
+            assertEquals(2, stat.executeUpdate("MERGE INTO P D USING (VALUES 1, 2) S(ID) ON D.ID = S.ID "
+                    + "WHEN MATCHED THEN UPDATE SET D.ID = D.ID + 10, D.N = (SELECT COUNT(*) FROM TEST)"));
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "11", "100" }, { "12", "0" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "1", "11" }, { "2", "12" } });
+            stat.execute("DROP TABLE C, P, TEST");
+        }
+    }
+
+    private void testReferentialDeleteSetDefault() throws SQLException {
+        try (Connection conn = getConnection("trigger")) {
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE P(ID INT PRIMARY KEY)");
+            stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT DEFAULT 0 UNIQUE "
+                    + "REFERENCES P(ID) ON DELETE SET DEFAULT)");
+            stat.execute("CREATE TABLE G(ID INT PRIMARY KEY, P INT REFERENCES C(P) ON UPDATE CASCADE)");
+            stat.execute("INSERT INTO P VALUES(0), (1), (2)");
+            stat.execute("INSERT INTO C VALUES(10, 1), (20, 2)");
+            stat.execute("INSERT INTO G VALUES(100, 1), (200, 2)");
+            conn.setAutoCommit(false);
+            assertEquals(1, stat.executeUpdate("DELETE FROM P WHERE ID = 1"));
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "0" }, { "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "10", "0" }, { "20", "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM G ORDER BY ID"),
+                    new String[][] { { "100", "0" }, { "200", "2" } });
+            conn.rollback();
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                    new String[][] { { "0" }, { "1" }, { "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                    new String[][] { { "10", "1" }, { "20", "2" } });
+            assertResultSetOrdered(stat.executeQuery("SELECT * FROM G ORDER BY ID"),
+                    new String[][] { { "100", "1" }, { "200", "2" } });
+            stat.execute("DROP TABLE G, C, P");
+        }
+    }
+
+    private void testReferentialActionIsolation() throws SQLException {
+        for (IsolationLevel isolation : new IsolationLevel[] { IsolationLevel.REPEATABLE_READ,
+                IsolationLevel.SNAPSHOT, IsolationLevel.SERIALIZABLE }) {
+            try (Connection conn = getConnection("trigger"); Connection other = getConnection("trigger")) {
+                Statement stat = conn.createStatement();
+                stat.execute("CREATE TABLE P(ID INT PRIMARY KEY)");
+                stat.execute("CREATE TABLE C(ID INT PRIMARY KEY, P INT REFERENCES P(ID) ON UPDATE CASCADE, N INT)");
+                stat.execute("INSERT INTO P VALUES(1), (2)");
+                stat.execute("INSERT INTO C VALUES(1, 1, 20), (2, 2, 20)");
+                stat.execute("ALTER TABLE C ADD CHECK(ID <> 1 OR N = (SELECT N FROM C WHERE ID = 2))");
+                conn.setTransactionIsolation(isolation.getJdbc());
+                conn.setAutoCommit(false);
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "1", "20" }, { "2", "2", "20" } });
+                assertEquals(1, other.createStatement().executeUpdate("UPDATE C SET N = 200 WHERE ID = 2"));
+                assertEquals(1, stat.executeUpdate("UPDATE P SET ID = 11 WHERE ID = 1"));
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "11", "20" }, { "2", "2", "20" } });
+                conn.rollback();
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM P ORDER BY ID"),
+                        new String[][] { { "1" }, { "2" } });
+                assertResultSetOrdered(stat.executeQuery("SELECT * FROM C ORDER BY ID"),
+                        new String[][] { { "1", "1", "20" }, { "2", "2", "200" } });
+                stat.execute("DROP TABLE C, P");
+            }
+        }
     }
 
     /**
@@ -579,6 +719,170 @@ public class TestTriggersConstraints extends TestDb implements Trigger {
         stat.execute("INSERT INTO TEST VALUES (2, 3, 2)");
         stat.execute("DROP TABLE TEST");
         otherConnection.close();
+
+        // Issue #4063: check constraint with subqueries evaluated after creating session closes
+        testCheckConstraintSubqueriesAcrossSessions();
+    }
+
+    private void testCheckConstraintSubqueriesAcrossSessions() throws SQLException {
+        // Aggregate subquery (issue #4063) + violation enforcement must remain intact
+        Connection conn = getConnection("trigger");
+        Statement stat = conn.createStatement();
+        stat.execute("DROP TABLE IF EXISTS FOO");
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT MY_CONSTRAINT CHECK ("
+                + "(SELECT COUNT(*) FROM FOO WHERE NAME = 'somethingElse') = 0)");
+        stat.execute("INSERT INTO FOO VALUES ('lorem')");
+        Connection otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'ipsum'");
+        assertResult("ipsum", stat, "SELECT NAME FROM FOO");
+        // Verify constraint still detects violations on the second connection
+        stat.execute("INSERT INTO FOO VALUES ('somethingElse')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('another')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // GROUP BY / HAVING subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, GRP INT)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_GRP CHECK ("
+                + "NOT EXISTS (SELECT GRP FROM FOO GROUP BY GRP HAVING COUNT(*) > 2))");
+        stat.execute("INSERT INTO FOO VALUES ('a', 1), ('b', 1)");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'c' WHERE NAME = 'a'");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('d', 1), ('e', 1)");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // ORDER BY subquery on non-indexed column
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, VAL VARCHAR)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_ORD CHECK ("
+                + "COALESCE((SELECT VAL FROM FOO ORDER BY VAL DESC FETCH FIRST 1 ROW ONLY), '') <> 'zzz')");
+        stat.execute("INSERT INTO FOO VALUES ('a', 'x'), ('b', 'y')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET VAL = 'w' WHERE NAME = 'a'");
+        stat.execute("INSERT INTO FOO VALUES ('z', 'zzz')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('q', 'a')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // UNION subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_UNION CHECK ("
+                + "NOT EXISTS (SELECT NAME FROM FOO WHERE NAME = 'x' "
+                + "UNION SELECT NAME FROM FOO WHERE NAME = 'y'))");
+        stat.execute("INSERT INTO FOO VALUES ('a'), ('b')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET NAME = 'c' WHERE NAME = 'a'");
+        stat.execute("INSERT INTO FOO VALUES ('x')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('d')");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // View queried inside CHECK constraint subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE BAR(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("CREATE VIEW V_BAR AS SELECT NAME FROM BAR");
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_VIEW CHECK ("
+                + "NOT EXISTS (SELECT 1 FROM V_BAR WHERE NAME = 'x'))");
+        stat.execute("INSERT INTO BAR VALUES ('a')");
+        stat.execute("INSERT INTO FOO VALUES ('a')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.execute("INSERT INTO BAR VALUES ('b')");
+        stat.executeUpdate("UPDATE FOO SET NAME = 'b'");
+        stat.execute("INSERT INTO BAR VALUES ('x')");
+        assertThrows(ErrorCode.CHECK_CONSTRAINT_VIOLATED_1, stat)
+                .execute("INSERT INTO FOO VALUES ('c')");
+        stat.execute("DROP TABLE FOO");
+        stat.execute("DROP VIEW V_BAR");
+        stat.execute("DROP TABLE BAR");
+        otherConnection.close();
+
+        // Window function, ordered aggregate, and hypothetical-set aggregate in CHECK constraint
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE FOO(NAME VARCHAR NOT NULL PRIMARY KEY, GRP INT, VAL VARCHAR)");
+        stat.execute("ALTER TABLE FOO ADD CONSTRAINT C_WIN CHECK ("
+                + "COALESCE((SELECT ROW_NUMBER() OVER (PARTITION BY GRP ORDER BY VAL) "
+                + "FROM FOO FETCH FIRST 1 ROW ONLY), 1) >= 1 "
+                + "AND COALESCE(CARDINALITY((SELECT ARRAY_AGG(VAL ORDER BY VAL) FROM FOO)), 0) < 10 "
+                + "AND COALESCE((SELECT RANK('m') WITHIN GROUP (ORDER BY VAL) FROM FOO), 1) >= 1)");
+        stat.execute("INSERT INTO FOO VALUES ('a', 1, 'y'), ('b', 1, 'x'), ('c', 2, 'z')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.executeUpdate("UPDATE FOO SET VAL = 'w' WHERE NAME = 'a'");
+        stat.execute("DROP TABLE FOO");
+        otherConnection.close();
+
+        // Domain CHECK constraint with subquery
+        conn = getConnection("trigger");
+        stat = conn.createStatement();
+        stat.execute("CREATE TABLE BAR(NAME VARCHAR NOT NULL PRIMARY KEY)");
+        stat.execute("INSERT INTO BAR VALUES ('a')");
+        stat.execute("CREATE DOMAIN D_CHK AS VARCHAR CHECK ("
+                + "(SELECT COUNT(*) FROM BAR WHERE NAME = 'x') = 0)");
+        stat.execute("CREATE TABLE FOO(NAME D_CHK)");
+        stat.execute("INSERT INTO FOO VALUES ('a')");
+        otherConnection = getConnection("trigger");
+        conn.close();
+        stat = otherConnection.createStatement();
+        stat.execute("INSERT INTO BAR VALUES ('b')");
+        stat.executeUpdate("UPDATE FOO SET NAME = 'b'");
+        stat.execute("DROP TABLE FOO");
+        stat.execute("DROP DOMAIN D_CHK");
+        stat.execute("DROP TABLE BAR");
+        otherConnection.close();
+    }
+
+    private void testUniqueConstraintViolationMessage() throws SQLException {
+        Connection conn = getConnection("trigger");
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(A INT, B INT, CONSTRAINT UNIQUE_AB UNIQUE (A, B))");
+        stat.execute("INSERT INTO TEST VALUES (1, 2)");
+        try {
+            stat.execute("INSERT INTO TEST VALUES (1, 2)");
+        } catch (SQLException e) {
+            String message = e.getMessage();
+            // The name of the constraint is reported, not the name of its
+            // underlying index.
+            assertContains(message, "UNIQUE_AB UNIQUE ON PUBLIC.TEST");
+            assertFalse(message, message.contains(" INDEX "));
+        }
+        stat.execute("DROP TABLE TEST");
+        // An index that is not used by a constraint is still reported by its
+        // own name.
+        stat.execute("CREATE TABLE TEST(A INT)");
+        stat.execute("CREATE UNIQUE INDEX UNIQUE_IDX ON TEST(A)");
+        stat.execute("INSERT INTO TEST VALUES (1)");
+        try {
+            stat.execute("INSERT INTO TEST VALUES (1)");
+        } catch (SQLException e) {
+            assertContains(e.getMessage(), "UNIQUE_IDX ON PUBLIC.TEST");
+        }
+        stat.execute("DROP TABLE TEST");
+        conn.close();
     }
 
     private void testCheckConstraintErrorMessage() throws SQLException {

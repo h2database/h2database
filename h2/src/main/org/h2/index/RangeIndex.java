@@ -17,6 +17,7 @@ import org.h2.table.RangeTable;
 import org.h2.table.TableFilter;
 import org.h2.value.Value;
 import org.h2.value.ValueBigint;
+import org.h2.value.ValueNull;
 
 /**
  * An index for the SYSTEM_RANGE table.
@@ -39,6 +40,12 @@ public class RangeIndex extends VirtualTableIndex {
         long step = rangeTable.getStep(session);
         if (step == 0L) {
             throw DbException.get(ErrorCode.STEP_SIZE_MUST_NOT_BE_ZERO);
+        }
+        // A retained join may supply a NULL bound, for example CARDINALITY
+        // of a NULL array. SYSTEM_RANGE never produces a NULL value.
+        if (first != null && first.getValue(0) == ValueNull.INSTANCE
+                || last != null && last.getValue(0) == ValueNull.INSTANCE) {
+            return SingleRowCursor.EMPTY;
         }
         if (first != null) {
             try {

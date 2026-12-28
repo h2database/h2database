@@ -143,10 +143,22 @@ public final class ExpressionVisitor {
     public static final int DECREMENT_QUERY_LEVEL = 11;
 
     /**
+     * Can this expression be evaluated before a join condition has rejected a
+     * row? For example, an array index may only be valid for matching rows.
+     */
+    public static final int SAFE_TO_EVALUATE_EARLY = 12;
+
+    /**
      * The visitor singleton for the type QUERY_COMPARABLE.
      */
     public static final ExpressionVisitor QUERY_COMPARABLE_VISITOR =
             new ExpressionVisitor(QUERY_COMPARABLE);
+
+    /**
+     * The visitor singleton for the type SAFE_TO_EVALUATE_EARLY.
+     */
+    public static final ExpressionVisitor SAFE_TO_EVALUATE_EARLY_VISITOR =
+            new ExpressionVisitor(SAFE_TO_EVALUATE_EARLY);
 
     private final int type;
     private final int queryLevel;

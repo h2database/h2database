@@ -16,8 +16,14 @@ import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.Principal;
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Locale;
@@ -81,9 +87,13 @@ public class TestWeb extends TestDb {
         testStartWebServerWithConnection();
         testServer();
         testHostHeader();
+        testRequestFraming();
+        testManyParameters();
         testWebApp();
         testAdminSessionsEscaped();
+        testSessionValuesEscaped();
         testIfExists();
+        testPropertiesFilePermissions();
 
         testSpecialAutoComplete();
     }
@@ -166,6 +176,28 @@ public class TestWeb extends TestDb {
             }
         } finally {
             server.stop();
+        }
+    }
+
+    private void testPropertiesFilePermissions() throws Exception {
+        String dir = getBaseDir() + "/webProperties";
+        FileUtils.deleteRecursive(dir, false);
+        FileUtils.createDirectories(dir);
+        String fileName = dir + "/" + Constants.SERVER_PROPERTIES_NAME;
+        Server server = Server.createWebServer("-webPort", "8182", "-properties", dir);
+        try {
+            WebServer webServer = (WebServer) server.getService();
+            ArrayList<String> commandHistory = new ArrayList<>();
+            commandHistory.add("SELECT 1");
+            webServer.saveCommandHistoryList(commandHistory);
+            assertTrue(FileUtils.exists(fileName));
+            Path path = Paths.get(FileUtils.toRealPath(fileName));
+            if (Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(path)));
+            }
+        } finally {
+            server.stop();
+            FileUtils.deleteRecursive(dir, false);
         }
     }
 
@@ -288,6 +320,68 @@ public class TestWeb extends TestDb {
             assertEquals("HTTP/1.1 404 Not Found", getStatusLine("attacker.example:8182", null));
             // a header whose name only starts with "host" must not replace it
             assertEquals("HTTP/1.1 404 Not Found", getStatusLine("attacker.example:8182", "Hostname: localhost"));
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void testRequestFraming() throws Exception {
+        Server server = Server.createWebServer("-webPort", "8182", "-properties", "null");
+        server.start();
+        try {
+            String smuggled = "GET /favicon.ico HTTP/1.1\r\nHost: localhost:8182\r\n\r\n";
+            // only Content-Length bytes of the body are read, so a request
+            // whose framing is ambiguous must be refused instead of leaving
+            // the rest of it to be read as the next request
+            assertRequestRefused("Transfer-Encoding: chunked\r\n", smuggled);
+            assertRequestRefused("Content-Length: " + smuggled.length() + "\r\nContent-Length: 0\r\n",
+                    smuggled);
+            assertRequestRefused("Content-Length: -" + smuggled.length() + "\r\n", smuggled);
+        } finally {
+            server.stop();
+        }
+    }
+
+    private void assertRequestRefused(String framingHeader, String body) throws IOException {
+        ArrayList<String> statusLines = new ArrayList<>();
+        try (Socket socket = new Socket("localhost", 8182)) {
+            socket.setSoTimeout(30_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /index.html HTTP/1.1\r\nHost: localhost:8182\r\n"
+                    + "Connection: keep-alive\r\n" + framingHeader + "\r\n" + body)
+                    .getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+            for (String line; (line = reader.readLine()) != null;) {
+                if (line.startsWith("HTTP/1.1 ")) {
+                    statusLines.add(line);
+                }
+            }
+        }
+        assertEquals(1, statusLines.size());
+        assertEquals("HTTP/1.1 400 Bad Request", statusLines.get(0));
+    }
+
+    private void testManyParameters() throws Exception {
+        Server server = Server.createWebServer("-webPort", "8182", "-properties", "null");
+        server.start();
+        try (Socket socket = new Socket("localhost", 8182)) {
+            StringBuilder builder = new StringBuilder();
+            for (int i = 0; i < 1 << 19; i++) {
+                builder.append("a=b&");
+            }
+            byte[] body = builder.toString().getBytes(StandardCharsets.ISO_8859_1);
+            // took minutes when each parameter copied the rest of the body
+            socket.setSoTimeout(30_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /index.do HTTP/1.1\r\nHost: localhost:8182\r\nContent-Length: " + body.length
+                    + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            out.write(body);
+            out.flush();
+            assertEquals("HTTP/1.1 200 OK",
+                    new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1))
+                    .readLine());
         } finally {
             server.stop();
         }
@@ -661,6 +755,56 @@ public class TestWeb extends TestDb {
             assertContains(result, "H2XSSUSER");
             assertTrue(result.indexOf("<H2XSSUSER>") < 0);
             client.get(url, "logout.do");
+        } finally {
+            server.shutdown();
+        }
+    }
+
+    private void testSessionValuesEscaped() throws Exception {
+        String breakout = "\"><h2xsstest>";
+        String hash = WebServer.encodeAdminPassword("1234567890AB");
+        Server server = new Server();
+        server.setOut(new PrintStream(new ByteArrayOutputStream()));
+        server.runTool("-ifNotExists", "-web", "-webPort", "8182",
+                "-properties", "null", "-webAdminPassword", hash);
+        try {
+            String url = "http://localhost:8182";
+            WebClient client = new WebClient();
+            String result = client.get(url);
+            client.readSessionId(result);
+            // the login form echoes the driver, URL and user of a failed
+            // connection test back into value attributes
+            result = client.get(url, "test.do?driver=" +
+                    StringUtils.urlEncode("org.h2.Driver" + breakout) +
+                    "&url=" + StringUtils.urlEncode("jdbc:h2:mem:" + breakout) +
+                    "&user=" + StringUtils.urlEncode("sa" + breakout) + "&password=");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            // and the user of a successful one
+            client.get(url, "login.do?driver=org.h2.Driver" +
+                    "&url=jdbc:h2:mem:testSessionValuesEscaped&user=" +
+                    StringUtils.urlEncode("sa" + breakout) + "&password=&name=_test_");
+            result = client.get(url, "login.jsp");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            client.get(url, "logout.do");
+
+            WebClient admin = new WebClient();
+            result = admin.get(url);
+            admin.readSessionId(result);
+            admin.get(url, "adminLogin.do?password=1234567890AB");
+            // the tool name is written both into the page and into an
+            // inline script string
+            result = admin.get(url, "tools.do?tool=" +
+                    StringUtils.urlEncode("Backup" + breakout) + "&args=");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
+            // the external names are echoed back into a value attribute
+            admin.get(url, "adminSave.do?port=8182&allowOthers=false&ssl=false" +
+                    "&webExternalNames=" + StringUtils.urlEncode("example.com" + breakout));
+            result = admin.get(url, "admin.do");
+            assertContains(result, "h2xsstest");
+            assertTrue(result.indexOf(breakout) < 0);
         } finally {
             server.shutdown();
         }

@@ -382,6 +382,7 @@ import org.h2.table.RangeTable;
 import org.h2.table.ShadowTable;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableView;
 import org.h2.util.IntervalUtils;
 import org.h2.util.ParserUtil;
@@ -426,9 +427,16 @@ import org.h2.value.ValueVarchar;
 public final class Parser extends ParserBase {
 
     private CreateView createView;
+    private boolean parsingDefinition;
     private Prepared currentPrepared;
     private Select currentSelect;
     private String schemaName;
+    /**
+     * The synonym the table returned by the last call of
+     * {@link #readTableOrView(String, boolean)} was found through, or
+     * {@code null}.
+     */
+    private TableSynonym lastTableSynonym;
     private boolean rightsChecked;
     private boolean recompileAlways;
     private int orderInFrom;
@@ -579,6 +587,7 @@ public final class Parser extends ParserBase {
         currentSelect = null;
         currentPrepared = null;
         createView = null;
+        parsingDefinition = false;
         recompileAlways = false;
         usedParameters.clear();
         read();
@@ -1074,7 +1083,11 @@ public final class Parser extends ParserBase {
     }
 
     private TableFilter readSimpleTableFilter() {
-        return new TableFilter(session, readTableOrView(), readFromAlias(null), rightsChecked, currentSelect, 0, null);
+        Table table = readTableOrView();
+        TableFilter filter = new TableFilter(session, table, readFromAlias(null), rightsChecked, currentSelect, 0,
+                null);
+        filter.setSynonym(lastTableSynonym);
+        return filter;
     }
 
     private Delete parseDelete(int start) {
@@ -1423,11 +1436,13 @@ public final class Parser extends ParserBase {
     private Prepared parseMerge(int start) {
         read("INTO");
         Table table = readTableOrView();
+        TableSynonym synonym = lastTableSynonym;
         if (database.getMode().discardWithTableHints) {
             discardWithTableHints();
         }
         TableFilter targetTableFilter =
                 new TableFilter(session, table, readFromAlias(null), rightsChecked, currentSelect, 0, null);
+        targetTableFilter.setSynonym(synonym);
         if (readIf(USING)) {
             return parseMergeUsing(targetTableFilter, start);
         }
@@ -1707,6 +1722,7 @@ public final class Parser extends ParserBase {
     private TableFilter readTablePrimary() {
         Table table;
         String alias = null;
+        TableSynonym synonym = null;
         label: if (readIf(OPEN_PAREN)) {
             if (isDerivedTable()) {
                 // Derived table
@@ -1778,11 +1794,8 @@ public final class Parser extends ParserBase {
                     table = new FunctionTable(mainSchema, session, readTableFunction(tableName, schema));
                 }
             } else {
-                boolean isSynonym = isTableSynonym(tableName, schema);
                 table = readTableOrView(tableName, /*resolveMaterializedView*/true);
-                if (isSynonym) {
-                    alias = tableName;
-                }
+                synonym = lastTableSynonym;
             }
         }
         ArrayList<String> derivedColumnNames = null;
@@ -1798,7 +1811,9 @@ public final class Parser extends ParserBase {
                 }
             }
         }
-        return buildTableFilter(table, alias, derivedColumnNames, indexHints);
+        TableFilter filter = buildTableFilter(table, alias, derivedColumnNames, indexHints);
+        filter.setSynonym(synonym);
+        return filter;
     }
 
     private TableFilter readCorrelation(TableFilter tableFilter) {
@@ -1806,8 +1821,42 @@ public final class Parser extends ParserBase {
         if (alias != null) {
             tableFilter.setAlias(alias);
             ArrayList<String> derivedColumnNames = readDerivedColumnNames();
+            // A correlation name (and an optional derived column list) of a
+            // parenthesized joined table is an alias of the whole joined
+            // result.
+            boolean isJoinedTable = tableFilter.getJoin() != null || tableFilter.getNestedJoin() != null;
+            ArrayList<TableFilter> joinedTableFilters = null;
+            if (isJoinedTable) {
+                joinedTableFilters = Utils.newSmallArrayList();
+                tableFilter.visit(joinedTableFilters::add);
+                tableFilter.setJoinedTableFilters(joinedTableFilters.toArray(new TableFilter[0]));
+            }
             if (derivedColumnNames != null) {
-                tableFilter.setDerivedColumns(derivedColumnNames);
+                int count;
+                if (joinedTableFilters != null) {
+                    count = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        count += f.getTable().getColumns().length;
+                    }
+                } else {
+                    count = tableFilter.getTable().getColumns().length;
+                }
+                if (count != derivedColumnNames.size()) {
+                    throw DbException.get(ErrorCode.COLUMN_COUNT_DOES_NOT_MATCH);
+                }
+                if (isJoinedTable) {
+                    int offset = 0;
+                    for (TableFilter f : joinedTableFilters) {
+                        int n = f.getTable().getColumns().length;
+                        if (n > 0) {
+                            f.setDerivedColumns(
+                                    new ArrayList<>(derivedColumnNames.subList(offset, offset + n)));
+                            offset += n;
+                        }
+                    }
+                } else {
+                    tableFilter.setDerivedColumns(derivedColumnNames);
+                }
             }
         }
         return tableFilter;
@@ -1907,6 +1956,11 @@ public final class Parser extends ParserBase {
             addExpected("NEW TABLE");
             addExpected("FINAL TABLE");
             throw getSyntaxError();
+        }
+        if (parsingDefinition || session.isParsingCreateView()) {
+            // Definitions of views, columns and domains are compiled again and
+            // executed later in other sessions, including the system session
+            throw DbException.getUnsupportedException(resultOptionName + " TABLE in a definition");
         }
         read(CLOSE_PAREN);
         if (currentSelect != null) {
@@ -2436,15 +2490,31 @@ public final class Parser extends ParserBase {
 
     private Expression addJoinColumn(Expression on, TableFilter filter1, TableFilter filter2, Column column1,
             Column column2, boolean rightJoin) {
+        TableFilter valueFilter = filter1;
+        Column valueColumn = column1;
+        LinkedHashMap<Column, Column> commonJoinColumns = filter1.getCommonJoinColumns();
+        if (commonJoinColumns != null) {
+            Column replacement = commonJoinColumns.get(column1);
+            if (replacement != null && replacement != column1) {
+                /*
+                 * A common column of a previous converted RIGHT JOIN. Its
+                 * value comes from the replacement (right-side) filter.
+                 */
+                valueFilter = filter1.getCommonJoinColumnsFilter(column1);
+                valueColumn = replacement;
+            }
+        }
         if (rightJoin) {
             filter1.addCommonJoinColumns(column1, column2, filter2);
             filter2.addCommonJoinColumnToExclude(column2);
         } else {
-            filter1.addCommonJoinColumns(column1, column1, filter1);
+            if (valueColumn == column1) {
+                filter1.addCommonJoinColumns(column1, column1, filter1);
+            }
             filter2.addCommonJoinColumnToExclude(column2);
         }
-        Expression tableExpr = new ExpressionColumn(database, filter1.getSchemaName(), filter1.getTableAlias(),
-                filter1.getColumnName(column1));
+        Expression tableExpr = new ExpressionColumn(database, valueFilter.getSchemaName(),
+                valueFilter.getTableAlias(), valueFilter.getColumnName(valueColumn));
         Expression joinExpr = new ExpressionColumn(database, filter2.getSchemaName(), filter2.getTableAlias(),
                 filter2.getColumnName(column2));
         Expression equal = new Comparison(Comparison.EQUAL, tableExpr, joinExpr, false);
@@ -2808,32 +2878,7 @@ public final class Parser extends ParserBase {
     private void parseSelectFromPart(Select command) {
         do {
             TableFilter top = readTableReference();
-            command.addTableFilter(top, true);
-            boolean isOuter = false;
-            for (;;) {
-                TableFilter n = top.getNestedJoin();
-                if (n != null) {
-                    n.visit(f -> command.addTableFilter(f, false));
-                }
-                TableFilter join = top.getJoin();
-                if (join == null) {
-                    break;
-                }
-                isOuter = isOuter | join.isJoinOuter();
-                if (isOuter) {
-                    command.addTableFilter(join, false);
-                } else {
-                    // make flat so the optimizer can work better
-                    Expression on = join.getJoinCondition();
-                    if (on != null) {
-                        command.addCondition(on);
-                    }
-                    join.removeJoinCondition();
-                    top.removeJoin();
-                    command.addTableFilter(join, true);
-                }
-                top = join;
-            }
+            top.visit(filter -> command.addTableFilter(filter, filter == top));
         } while (readIf(COMMA));
     }
 
@@ -5168,7 +5213,7 @@ public final class Parser extends ParserBase {
             read(OPEN_PAREN);
             Expression arg = readExpression();
             read(AS);
-            Column column = parseColumnWithType(null);
+            Column column = parseCastSpecificationType();
             Expression template = readIf("FORMAT") ? readExpression() : null;
             read(CLOSE_PAREN);
             r = new CastSpecification(arg, column, template);
@@ -5842,6 +5887,21 @@ public final class Parser extends ParserBase {
             return getColumnWithDomain(columnName, getSchema().getDomain(domainName));
         }
         return new Column(columnName, typeInfo);
+    }
+
+    private Column parseCastSpecificationType() {
+        if (database.getMode().allNumericTypesHavePrecision) {
+            // Support for MySQL and MariaDB: { UNSIGNED | SIGNED } [ INTEGER | INT ]
+            // cast specification data types. Just parse them as BIGINT, like the
+            // UNSIGNED suffix of regular numeric data types is parsed.
+            if (readIfCompat("UNSIGNED") || readIfCompat("SIGNED")) {
+                if (!readIfCompat("INTEGER")) {
+                    readIfCompat("INT");
+                }
+                return new Column(null, TypeInfo.TYPE_BIGINT);
+            }
+        }
+        return parseColumnWithType(null);
     }
 
     private TypeInfo parseDataType() {
@@ -6538,6 +6598,7 @@ public final class Parser extends ParserBase {
     }
 
     private Prepared parseCreate() {
+        parsingDefinition = true;
         boolean orReplace = false;
         if (readIf(OR, "REPLACE")) {
             orReplace = true;
@@ -7277,6 +7338,7 @@ public final class Parser extends ParserBase {
     }
 
     private Prepared parseAlter() {
+        parsingDefinition = true;
         if (readIf(TABLE)) {
             return parseAlterTable();
         } else if (readIf(USER)) {
@@ -8084,14 +8146,15 @@ public final class Parser extends ParserBase {
     }
 
     private Table readTableOrView(String tableName, boolean resolveMaterializedView) {
+        lastTableSynonym = null;
         if (schemaName != null) {
-            Table table = getSchema().resolveTableOrView(session, tableName, resolveMaterializedView);
+            Table table = resolveTableOrView(getSchema(), tableName, resolveMaterializedView);
             if (table != null) {
                 return table;
             }
         } else {
-            Table table = database.getSchema(session.getCurrentSchemaName())
-                    .resolveTableOrView(session, tableName, resolveMaterializedView);
+            Table table = resolveTableOrView(database.getSchema(session.getCurrentSchemaName()), tableName,
+                    resolveMaterializedView);
             if (table != null) {
                 return table;
             }
@@ -8102,8 +8165,7 @@ public final class Parser extends ParserBase {
             String[] schemaNames = session.getSchemaSearchPath();
             if (schemaNames != null) {
                 for (String name : schemaNames) {
-                    Schema s = database.getSchema(name);
-                    table = s.resolveTableOrView(session, tableName, resolveMaterializedView);
+                    table = resolveTableOrView(database.getSchema(name), tableName, resolveMaterializedView);
                     if (table != null) {
                         return table;
                     }
@@ -8117,38 +8179,19 @@ public final class Parser extends ParserBase {
         throw getTableOrViewNotFoundDbException(tableName);
     }
 
-
-    private boolean isTableSynonym(String tableName, Schema schema) {
-        if (schema != null) {
-            return schema.findTableOrView(session, tableName) == null
-                    && schema.getSynonym(tableName) != null;
-        }
-
-        Schema currentSchema = database.getSchema(session.getCurrentSchemaName());
-        if (currentSchema.findTableOrView(session, tableName) != null) {
-            return false;
-        }
-        if (currentSchema.getSynonym(tableName) != null) {
-            return true;
-        }
-
-        if (getWithSubquery(tableName) != null) {
-            return false;
-        }
-
-        String[] schemaNames = session.getSchemaSearchPath();
-        if (schemaNames != null) {
-            for (String name : schemaNames) {
-                Schema s = database.getSchema(name);
-                if (s.findTableOrView(session, tableName) != null) {
-                    return false;
-                }
-                if (s.getSynonym(tableName) != null) {
-                    return true;
-                }
+    /**
+     * Resolves a table or view in the specified schema and remembers the
+     * synonym it was found through, if any, in {@link #lastTableSynonym}.
+     */
+    private Table resolveTableOrView(Schema schema, String tableName, boolean resolveMaterializedView) {
+        Table table = schema.resolveTableOrView(session, tableName, resolveMaterializedView);
+        if (table != null) {
+            TableSynonym synonym = schema.getSynonym(tableName);
+            if (synonym != null && schema.findTableOrView(session, tableName) == null) {
+                lastTableSynonym = synonym;
             }
         }
-        return false;
+        return table;
     }
 
     private Table getWithSubquery(String name) {
@@ -8898,6 +8941,11 @@ public final class Parser extends ParserBase {
                 String indexName = readIdentifierWithSchema();
                 command.setIndex(getSchema().findIndex(session, indexName));
             }
+            if (database.getMode().indexDefinitionInCreateTable && readIfCompat("COMMENT")) {
+                // MySQL compatibility: index option COMMENT 'string'
+                readIf(IS);
+                comment = readString();
+            }
             break;
         case UNIQUE: {
             read();
@@ -8927,6 +8975,11 @@ public final class Parser extends ParserBase {
             }
             if (compatibility) {
                 readIfCompat(USING, "BTREE");
+                if (readIfCompat("COMMENT")) {
+                    // MySQL compatibility: index option COMMENT 'string'
+                    readIf(IS);
+                    comment = readString();
+                }
             }
             break;
         }

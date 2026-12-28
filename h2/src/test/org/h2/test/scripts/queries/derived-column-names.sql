@@ -86,3 +86,30 @@ SELECT * FROM (SELECT 1 A, 2 A) T(B, C);
 > - -
 > 1 2
 > rows: 1
+
+-- A correlation name of a parenthesized joined table is an alias of the
+-- whole joined result.
+
+SELECT * FROM ((VALUES (1)) CROSS JOIN (VALUES (2))) X;
+> C1 C1
+> -- --
+> 1  2
+> rows: 1
+
+SELECT X.* FROM ((VALUES (1)) CROSS JOIN (VALUES (2))) X;
+> C1 C1
+> -- --
+> 1  2
+> rows: 1
+
+SELECT * FROM ((VALUES (1)) CROSS JOIN (VALUES (2))) AS X (A, B);
+> A B
+> - -
+> 1 2
+> rows: 1
+
+SELECT * FROM ((VALUES (1)) CROSS JOIN (VALUES (2))) AS X (A);
+> exception COLUMN_COUNT_DOES_NOT_MATCH
+
+SELECT * FROM ((VALUES (1)) CROSS JOIN (VALUES (2))) AS X (A, B, C);
+> exception COLUMN_COUNT_DOES_NOT_MATCH

@@ -394,7 +394,7 @@ public class WebApp {
     private String admin() {
         session.put("port", Integer.toString(server.getPort()));
         session.put("allowOthers", Boolean.toString(server.getAllowOthers()));
-        session.put("webExternalNames", server.getExternalNames());
+        session.put("webExternalNames", PageParser.escapeHtmlData(server.getExternalNames()));
         session.put("ssl", String.valueOf(server.getSSL()));
         session.put("sessions", server.getSessions());
         return "admin.jsp";
@@ -429,7 +429,7 @@ public class WebApp {
     private String tools() {
         try {
             String toolName = (String) attributes.get("tool");
-            session.put("tool", toolName);
+            session.put("tool", PageParser.escapeHtmlData(toolName));
             String args = (String) attributes.get("args");
             String[] argList = StringUtils.arraySplit(args, ',', false);
             Tool tool = null;
@@ -780,8 +780,8 @@ public class WebApp {
         DbContents contents = session.getContents();
         boolean isH2 = false;
         try {
-            String url = (String) session.get("url");
             Connection conn = session.getConnection();
+            String url = conn.getMetaData().getURL();
             contents.readContents(url, conn);
             session.loadBnf();
             isH2 = contents.isH2();
@@ -975,9 +975,9 @@ public class WebApp {
         String url = attributes.getProperty("url", "");
         String user = attributes.getProperty("user", "");
         String password = attributes.getProperty("password", "");
-        session.put("driver", driver);
-        session.put("url", url);
-        session.put("user", user);
+        session.put("driver", PageParser.escapeHtmlData(driver));
+        session.put("url", PageParser.escapeHtmlData(url));
+        session.put("user", PageParser.escapeHtmlData(user));
         boolean isH2 = url.startsWith("jdbc:h2:");
         try {
             long start = System.currentTimeMillis();
@@ -1050,8 +1050,8 @@ public class WebApp {
             Connection conn = server.getConnection(driver, url, user, password, (String) session.get("key"),
                     networkConnectionInfo);
             session.setConnection(conn);
-            session.put("url", url);
-            session.put("user", user);
+            session.put("url", PageParser.escapeHtmlData(url));
+            session.put("user", PageParser.escapeHtmlData(user));
             session.remove("error");
             settingSave();
             return "frame.jsp";

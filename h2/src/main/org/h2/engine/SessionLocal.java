@@ -178,6 +178,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private final ValueTimestampTimeZone sessionStart;
     private Instant commandStartOrEnd;
     private long statementModificationDataId;
+    private long statementSnapshotLogId;
     private ValueTimestampTimeZone currentTimestamp;
     private HashMap<String, Value> variables;
     private int queryTimeout;
@@ -497,6 +498,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public void removeLocalTempTableIndex(Index index) {
         if (localTempTableIndexes != null) {
             localTempTableIndexes.remove(index.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 index.removeChildrenAndResources(this);
             }
@@ -554,6 +562,13 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     void removeLocalTempTableConstraint(Constraint constraint) {
         if (localTempTableConstraints != null) {
             localTempTableConstraints.remove(constraint.getName());
+            // Wait for the metadata lock before taking the monitor on the
+            // database object. The removal of the meta row needs the metadata
+            // lock, and a session that holds the metadata lock itself needs
+            // this monitor before it can release it, so waiting under the
+            // monitor would invert the lock order and can only be resolved by
+            // the metadata lock timeout of the waiter.
+            database.lockMeta(this);
             synchronized (database) {
                 constraint.removeChildrenAndResources(this);
             }
@@ -998,6 +1013,34 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public void registerTableAsUpdated(Table table) {
         if (updates.add(table)) {
             invalidateCachedResults(table);
+        }
+    }
+
+    /**
+     * Keep the lock on the table across commits that nested statements
+     * perform. The table is removed from the list of locked tables without
+     * releasing the actual lock, so a commit issued by a nested statement of
+     * a DDL command does not release it. The caller must restore the table
+     * with {@link #restoreTableLock(Table)} before the current command
+     * finishes, but only if this method returned {@code true}.
+     *
+     * @param table the table whose lock should be kept
+     * @return whether the lock was registered and is kept
+     */
+    public boolean keepTableLock(Table table) {
+        return locks.remove(table);
+    }
+
+    /**
+     * Restore the lock on the table that was kept by
+     * {@link #keepTableLock(Table)}. The table is added to the list of locked
+     * tables again, so the next commit or rollback releases it.
+     *
+     * @param table the table whose lock should be restored
+     */
+    public void restoreTableLock(Table table) {
+        if (!locks.contains(table)) {
+            locks.add(table);
         }
     }
 
@@ -1733,6 +1776,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             }
             statementModificationDataId = database.getModificationDataId();
             transaction.markStatementStart(maps);
+            statementSnapshotLogId = transaction.setSavepoint();
         }
         startStatement = -1;
         if (command != null) {
@@ -1747,6 +1791,24 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                 maps.add(((MVIndex) index).getMVMap());
             }
         }
+    }
+
+    /**
+     * Execute a referential action without changing the enclosing statement's
+     * snapshot or savepoint.
+     *
+     * @param prepared the referential action
+     */
+    public void executeReferentialAction(Prepared prepared) {
+        HashSet<DbObject> dependencies = new HashSet<>();
+        prepared.collectDependencies(dependencies);
+        HashSet<MVMap<Object, VersionedValue<Object>>> maps = new HashSet<>();
+        for (DbObject dependency : dependencies) {
+            if (dependency instanceof MVTable) {
+                addTableToDependencies((MVTable) dependency, maps);
+            }
+        }
+        getTransaction().executeWithStatementSnapshot(maps, prepared::update);
     }
 
     private static void addTableToDependencies(MVTable table, HashSet<MVMap<Object,VersionedValue<Object>>> maps,
@@ -1784,6 +1846,22 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     public long getStatementModificationDataId() {
         long id = statementModificationDataId;
         return id != 0L ? id : database.getModificationDataId();
+    }
+
+    /**
+     * Returns the undo log id of the current transaction, if the current
+     * statement sees all uncommitted changes of this transaction. The statement
+     * reads through a snapshot taken at its start, and doesn't see rows that
+     * the transaction changes after that. Row locks also advance the undo log
+     * id.
+     *
+     * @return the undo log id, which is 0 if the transaction has no uncommitted
+     *         changes, or -1 if the transaction has changed or locked rows
+     *         after the current statement took its snapshot
+     */
+    public long getOwnChangesLogId() {
+        long logId = getTransaction().setSavepoint();
+        return logId == statementSnapshotLogId ? logId : -1L;
     }
 
     /**

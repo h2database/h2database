@@ -6,12 +6,18 @@
 package org.h2.test.unit;
 
 import java.io.File;
+import java.io.InputStreamReader;
+import java.sql.Connection;
+import java.sql.DriverManager;
 
 import org.h2.api.ErrorCode;
 import org.h2.engine.ConnectionInfo;
+import org.h2.engine.Constants;
+import org.h2.store.fs.FileUtils;
 import org.h2.test.TestBase;
 import org.h2.test.TestDb;
 import org.h2.tools.DeleteDbFiles;
+import org.h2.util.IOUtils;
 
 /**
  * Test the ConnectionInfo class.
@@ -20,6 +26,8 @@ import org.h2.tools.DeleteDbFiles;
  * @author Thomas Mueller Graf
  */
 public class TestConnectionInfo extends TestDb {
+
+    private static final String PASSWORD_IN_URL = "passwordInUrl";
 
     /**
      * Run just this test.
@@ -35,6 +43,8 @@ public class TestConnectionInfo extends TestDb {
         testImplicitRelativePath();
         testConnectInitError();
         testConnectionInfo();
+        testPasswordRemovedFromURL();
+        testPasswordNotInTraceFile();
         testName();
     }
 
@@ -70,6 +80,40 @@ public class TestConnectionInfo extends TestDb {
                 connectionInfo.getProperty("IFEXISTS", ""));
         assertEquals("undefined",
                 connectionInfo.getProperty("CACHE_TYPE", "undefined"));
+    }
+
+    private void testPasswordRemovedFromURL() {
+        ConnectionInfo connectionInfo = new ConnectionInfo(
+                "jdbc:h2:mem:" + getTestName() +
+                        ";ACCESS_MODE_DATA=rws" +
+                        ";password=secret\\;more" +
+                        ";AUTHZPWD=secret" +
+                        ";IFEXISTS=TRUE",
+                null, null, null);
+
+        assertEquals("jdbc:h2:mem:" + getTestName() +
+                ";ACCESS_MODE_DATA=rws" +
+                ";password=" +
+                ";AUTHZPWD=" +
+                ";IFEXISTS=TRUE",
+                connectionInfo.getOriginalURL());
+    }
+
+    private void testPasswordNotInTraceFile() throws Exception {
+        if (config.memory || config.cipher != null) {
+            return;
+        }
+        String dbName = getTestName() + "Trace";
+        deleteDb(dbName);
+        String fileName = getBaseDir() + "/" + dbName + Constants.SUFFIX_TRACE_FILE;
+        FileUtils.delete(fileName);
+        try (Connection c = DriverManager.getConnection("jdbc:h2:" + getBaseDir() + "/" + dbName
+                + ";TRACE_LEVEL_FILE=2;USER=sa;PASSWORD=" + PASSWORD_IN_URL)) {
+            // nothing to do
+        }
+        String trace = IOUtils.readStringAndClose(new InputStreamReader(FileUtils.newInputStream(fileName)), -1);
+        assertFalse(trace.contains(PASSWORD_IN_URL));
+        deleteDb(dbName);
     }
 
     private void testName() throws Exception {

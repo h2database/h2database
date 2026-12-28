@@ -452,6 +452,16 @@ public abstract class Index extends SchemaObject {
     }
 
     /**
+     * Whether the value of a column can be read from its indexed representation.
+     *
+     * @param column the column
+     * @return whether an available index value can be used without reading the row
+     */
+    public boolean canGetColumnValue(Column column) {
+        return true;
+    }
+
+    /**
      * Checks if the given column is the first for this index. For scan indexes
      * of tables with row identifiers their {@code _ROWID_} column is considered
      * as the first column (although it isn't included into list), because such
@@ -542,21 +552,30 @@ public abstract class Index extends SchemaObject {
 
     /**
      * Create a duplicate key exception with a message that contains the index
-     * name.
+     * name, or the name of the unique constraint that uses this index.
      *
      * @param key the key values
      * @return the exception
      */
     protected DbException getDuplicateKeyException(String key) {
         StringBuilder builder = new StringBuilder(128);
-        for (Constraint constraint : table.getConstraints()) {
-            if (constraint.usesIndex(this) && constraint.getConstraintType().isUnique()) {
-                constraint.getSQL(builder, TRACE_SQL_FLAGS).append(" INDEX ");
+        Constraint constraint = null;
+        for (Constraint c : table.getConstraints()) {
+            if (c.usesIndex(this) && c.getConstraintType().isUnique()) {
+                constraint = c;
                 break;
             }
         }
-        getSQL(builder, TRACE_SQL_FLAGS).append(" ON ");
-        table.getSQL(builder, TRACE_SQL_FLAGS);
+        if (constraint != null) {
+            // Describe the unique constraint instead of its underlying index,
+            // like the primary key violations do.
+            constraint.getSQL(builder, TRACE_SQL_FLAGS).append(' ');
+            table.getSQL(builder.append(constraint.getConstraintType().getSqlName()).append(" ON "),
+                    TRACE_SQL_FLAGS);
+        } else {
+            getSQL(builder, TRACE_SQL_FLAGS).append(" ON ");
+            table.getSQL(builder, TRACE_SQL_FLAGS);
+        }
         getColumnListSQL(builder, TRACE_SQL_FLAGS);
         if (key != null) {
             builder.append(" VALUES ").append(key);
@@ -755,7 +774,7 @@ public abstract class Index extends SchemaObject {
                         continue;
                     }
                     for (Column c2 : columns) {
-                        if (c == c2) {
+                        if (c == c2 && canGetColumnValue(c)) {
                             continue loop;
                         }
                     }

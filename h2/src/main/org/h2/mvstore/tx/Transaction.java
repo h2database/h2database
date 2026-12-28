@@ -5,6 +5,7 @@
  */
 package org.h2.mvstore.tx;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -175,6 +176,8 @@ public final class Transaction {
      * Map of transactional maps for this transaction
      */
     private final Map<Integer, TransactionMap<?,?>> transactionMaps = new HashMap<>();
+
+    private int statementId;
 
     /**
      * The current isolation level.
@@ -371,11 +374,53 @@ public final class Transaction {
      * Mark an exit from SQL statement execution within this transaction.
      */
     public void markStatementEnd() {
+        statementId++;
         if (allowNonRepeatableRead()) {
             releaseSnapshot();
         }
         for (TransactionMap<?, ?> transactionMap : transactionMaps.values()) {
             transactionMap.setStatementSnapshot(null);
+        }
+    }
+
+    /**
+     * Execute a nested statement with a fresh view of its dependencies, while
+     * preserving the outer statement's snapshots and version usage unless a
+     * command executed by the action ends that statement.
+     *
+     * @param maps the maps used by the nested statement
+     * @param action the nested statement
+     */
+    public void executeWithStatementSnapshot(HashSet<MVMap<Object, VersionedValue<Object>>> maps, Runnable action) {
+        ArrayList<TransactionMap<?, ?>.StatementSnapshot> snapshots = new ArrayList<>(maps.size());
+        for (MVMap<Object, VersionedValue<Object>> map : maps) {
+            snapshots.add(openMapX(map).saveStatementSnapshot());
+        }
+        RootReference<Long, Record<?, ?>>[] savedUndoLogRootReferences = undoLogRootReferences;
+        int savedStatementId = statementId;
+        try {
+            VersionedBitSet committingTransactions;
+            do {
+                committingTransactions = store.committingTransactions.get();
+                for (MVMap<Object, VersionedValue<Object>> map : maps) {
+                    openMapX(map).refreshStatementSnapshot(committingTransactions.bits);
+                }
+                if (isReadCommitted()) {
+                    undoLogRootReferences = store.collectUndoLogRootReferences();
+                }
+            } while (committingTransactions != store.committingTransactions.get());
+            for (MVMap<Object, VersionedValue<Object>> map : maps) {
+                openMapX(map).promoteSnapshot();
+            }
+            action.run();
+        } finally {
+            // A command executed by a trigger may have ended these snapshots.
+            if (statementId == savedStatementId) {
+                for (TransactionMap<?, ?>.StatementSnapshot snapshot : snapshots) {
+                    snapshot.restore();
+                }
+                undoLogRootReferences = savedUndoLogRootReferences;
+            }
         }
     }
 
@@ -500,26 +545,20 @@ public final class Transaction {
     public void commit() {
         assert !store.isTransactionClosed(transactionId);
         Throwable ex = null;
-        boolean wasActive = false;
         boolean hasChanges = false;
         try {
             long lastState = setStatus(STATUS_COMMITTED);
             hasChanges = hasChanges(lastState);
             int previousStatus = getStatus(lastState);
-            wasActive = isActive(previousStatus);
-            if (wasActive && hasChanges) {
+            if (hasChanges) {
                 store.commit(this, previousStatus == STATUS_COMMITTED);
             }
             markTransactionEnd();
         } catch (Throwable e) {
-            if (wasActive) {
-                ex = e;
-                throw e;
-            }
+            ex = e;
+            throw e;
         } finally {
-            if (wasActive) {
-                close(hasChanges, ex);
-            }
+            close(hasChanges, ex);
         }
     }
 
@@ -569,25 +608,19 @@ public final class Transaction {
     public void rollback() {
         markTransactionEnd();
         Throwable ex = null;
-        boolean wasActive = false;
         boolean hasChanges = false;
         try {
             long lastState = setStatus(STATUS_ROLLED_BACK);
-            wasActive = isActive(getStatus(lastState));
             long logId = getLogId(lastState);
             if (logId > 0) {
                 hasChanges = true;
                 store.rollbackTo(this, logId, 0);
             }
         } catch (Throwable e) {
-            if (wasActive) {
-                ex = e;
-                throw e;
-            }
+            ex = e;
+            throw e;
         } finally {
-            if (wasActive) {
-                close(hasChanges, ex);
-            }
+            close(hasChanges, ex);
         }
     }
 

@@ -45,6 +45,7 @@ public class TestRights extends TestDb {
         testOpenNonAdminWithMode();
         testLegacyMetaSourceHidden();
         testEstimatedEnvelopeRights();
+        testDuplicateKeyInsertOnly();
         testForceViewOwnerRights();
         testRevokeViewOwnerRights();
         testAdminFunctionsInSchemaObjects();
@@ -356,6 +357,28 @@ public class TestRights extends TestDb {
         conn.close();
     }
 
+    private void testDuplicateKeyInsertOnly() throws SQLException {
+        deleteDb("rights");
+        try (Connection conn = getConnection("rights")) {
+            stat = conn.createStatement();
+            stat.execute("create table secret(id int primary key, v varchar)");
+            stat.execute("insert into secret values (1, 'secret value')");
+            stat.execute("create user test password 'test'");
+            stat.execute("grant insert on secret to test");
+            try (Connection conn2 = getConnection("rights", "test", getPassword("test"))) {
+                Statement stat2 = conn2.createStatement();
+                assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2, "select * from secret");
+                try {
+                    stat2.execute("insert into secret(id) values 1");
+                    fail();
+                } catch (SQLException e) {
+                    assertEquals(ErrorCode.DUPLICATE_KEY_1, e.getErrorCode());
+                    assertFalse(e.getMessage(), e.getMessage().contains("secret value"));
+                }
+            }
+        }
+    }
+
     private void testRevokeViewOwnerRights() throws SQLException {
         deleteDb("rights");
         try (Connection conn = getConnection("rights")) {
@@ -422,7 +445,8 @@ public class TestRights extends TestDb {
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
                         "create view lows.v as select csvwrite('" + fileName + "', 'select 1') w");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
-                        "create view lows.v as select * from link_schema('X', '', 'jdbc:h2:mem:', 'sa', 'sa', 'PUBLIC')");
+                        "create view lows.v as select * " +
+                        "from link_schema('X', '', 'jdbc:h2:mem:', 'sa', 'sa', 'PUBLIC')");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,
                         "create table lows.t(id int, s varchar default db_object_sql('USER', 'SA'))");
                 assertThrows(ErrorCode.ADMIN_RIGHTS_REQUIRED, statLow,

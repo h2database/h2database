@@ -70,6 +70,7 @@ public class TestTransactionStore extends TestBase {
         testDeadLock();
         testNoPageLeakOnCommittedRemoval();
         testLockTimeoutAfterRollbackToSavepoint();
+        testAutoCommitMemoryOverflow();
         testRollbackToSavepointDuringWait(false, true);
         testRollbackToSavepointDuringWait(true, true);
         testRollbackToSavepointDuringWait(false, false);
@@ -1153,4 +1154,25 @@ public class TestTransactionStore extends TestBase {
         }
         return true;
     }
+
+    private void testAutoCommitMemoryOverflow() {
+        String fileName = getBaseDir() + "/testAutoCommitMemoryOverflow.h3";
+        FileUtils.delete(fileName);
+
+        // the size is in KB, the limit is 100 MB
+        int maxKb = 100 * 1024;
+
+        // the largest allowed size opens normally
+        new MVStore.Builder().fileName(fileName).autoCommitBufferSize(maxKb).open().close();
+        FileUtils.delete(fileName);
+
+        // anything above decided threshold is rejected
+        assertThrows(IllegalArgumentException.class,
+                () -> new MVStore.Builder().fileName(fileName).autoCommitBufferSize(maxKb + 1).open());
+        assertThrows(IllegalArgumentException.class,
+                () -> new MVStore.Builder().fileName(fileName).autoCommitBufferSize(1024 * 1024).open());
+
+        FileUtils.delete(fileName);
+    }
+
 }

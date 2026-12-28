@@ -20,6 +20,7 @@ import javax.sql.DataSource;
 import javax.sql.PooledConnection;
 import javax.sql.XAConnection;
 import javax.sql.XADataSource;
+import org.h2.engine.ConnectionInfo;
 import org.h2.jdbc.JdbcConnection;
 import org.h2.message.DbException;
 import org.h2.message.TraceObject;
@@ -188,7 +189,7 @@ public final class JdbcDataSource extends TraceObject implements XADataSource, D
      * @param url the new URL
      */
     public void setURL(String url) {
-        debugCodeCall("setURL", url);
+        debugCodeCall("setURL", ConnectionInfo.hidePasswords(url));
         this.url = url;
     }
 
@@ -212,7 +213,7 @@ public final class JdbcDataSource extends TraceObject implements XADataSource, D
      * @param url the new URL
      */
     public void setUrl(String url) {
-        debugCodeCall("setUrl", url);
+        debugCodeCall("setUrl", ConnectionInfo.hidePasswords(url));
         this.url = url;
     }
 
@@ -412,7 +413,7 @@ public final class JdbcDataSource extends TraceObject implements XADataSource, D
      */
     @Override
     public String toString() {
-        return getTraceObjectName() + ": url=" + url + " user=" + userName;
+        return getTraceObjectName() + ": url=" + ConnectionInfo.hidePasswords(url) + " user=" + userName;
     }
 
 }

@@ -376,5 +376,151 @@ a
 };
 > update count: 0
 
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM (SELECT N FROM X) D;
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT N FROM TEST WHERE N IN (SELECT N FROM X);
+{
+a
+> N
+> -
+> 1
+> rows: 1
+b
+> N
+> -
+> 7
+> rows: 1
+a
+> N
+> -
+> 1
+> rows: 1
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?) SELECT 'X' AS C FROM DUAL WHERE EXISTS (SELECT 1 FROM X WHERE N = 7);
+{
+a
+> C
+> -
+> rows: 0
+b
+> C
+> -
+> X
+> rows: 1
+a
+> C
+> -
+> rows: 0
+};
+> update count: 0
+
+WITH X(N) AS (SELECT N FROM TEST WHERE K = ?), Y(N) AS (SELECT N FROM X UNION ALL SELECT N FROM X) SELECT N FROM Y;
+{
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+b
+> N
+> -
+> 7
+> 7
+> rows: 2
+a
+> N
+> -
+> 1
+> 1
+> rows: 2
+};
+> update count: 0
+
 DROP TABLE TEST;
+> ok
+
+-- A recursive UNION must reach a fixed point and eliminate duplicate
+-- rows instead of looping forever (issue #4173)
+
+CREATE TABLE MUTATIONS(ID INT, OLD VARCHAR(1), NEW VARCHAR(1));
+> ok
+
+INSERT INTO MUTATIONS VALUES (1, 'A', 'B'), (2, 'B', 'C'), (3, 'B', 'B'), (4, 'A', 'A'), (5, 'C', 'B'), (6, 'C', 'C'), (7, 'A', 'B'), (8, 'D', 'E');
+> update count: 8
+
+WITH RECURSIVE MUT(ID, O, N) AS (SELECT ID, OLD, NEW FROM MUTATIONS), PERM(X, Y) AS (SELECT N, O FROM MUT UNION SELECT O, N FROM MUT), RELATED(VAL) AS (SELECT 'A' UNION SELECT X FROM RELATED JOIN PERM ON Y = VAL) SELECT VAL FROM RELATED ORDER BY 1;
+> VAL
+> ---
+> A
+> B
+> C
+> rows (ordered): 3
+
+WITH RECURSIVE R(V) AS (SELECT 1 UNION SELECT V FROM R) SELECT COUNT(*) FROM R;
+> COUNT(*)
+> --------
+> 1
+> rows: 1
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 2
+> 3
+> rows (ordered): 3
+
+WITH RECURSIVE T(V) AS (SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT V + 1 FROM T WHERE V < 3) SELECT V FROM T ORDER BY 1;
+> V
+> -
+> 1
+> 1
+> 2
+> 2
+> 3
+> 3
+> rows (ordered): 6
+
+DROP TABLE MUTATIONS;
 > ok

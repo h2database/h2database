@@ -147,6 +147,11 @@ public final class StringFunction extends FunctionN {
                 String t = matching;
                 matching = replacement;
                 replacement = t;
+                // DB2 pads the replacement characters with blanks
+                int l = matching.length();
+                if (replacement.length() < l) {
+                    replacement = StringUtils.pad(replacement, l, " ", true);
+                }
             }
             v1 = ValueVarchar.get(translate(v1.getString(), matching, replacement), session);
             break;
@@ -203,10 +208,9 @@ public final class StringFunction extends FunctionN {
                     }
                 }
                 if (index < replaceSize) {
-                    ch = replaceChars.charAt(index);
+                    builder.append(replaceChars.charAt(index));
                 }
-            }
-            if (builder != null) {
+            } else if (builder != null) {
                 builder.append(ch);
             }
         }

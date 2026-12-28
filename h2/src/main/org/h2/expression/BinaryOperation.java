@@ -127,6 +127,12 @@ public class BinaryOperation extends Operation2 {
     }
 
     @Override
+    public boolean isEverything(ExpressionVisitor visitor) {
+        return (opType != OpType.DIVIDE || visitor.getType() != ExpressionVisitor.SAFE_TO_EVALUATE_EARLY)
+                && super.isEverything(visitor);
+    }
+
+    @Override
     public Expression optimize(SessionLocal session) {
         left = left.optimize(session);
         right = right.optimize(session);

@@ -49,7 +49,7 @@ public final class SortOrder implements Comparator<Value[]> {
      */
     public static final int NULLS_LAST = 4;
 
-    private final SessionLocal session;
+    private SessionLocal session;
 
     /**
      * The column indexes of the order by expressions within the query.
@@ -107,6 +107,16 @@ public final class SortOrder implements Comparator<Value[]> {
         this.queryColumnIndexes = queryColumnIndexes;
         this.sortTypes = sortType;
         this.orderList = orderList;
+    }
+
+    /**
+     * Updates the session used for value comparisons.
+     *
+     * @param session
+     *            the session
+     */
+    public void setSession(SessionLocal session) {
+        this.session = session;
     }
 
     /**

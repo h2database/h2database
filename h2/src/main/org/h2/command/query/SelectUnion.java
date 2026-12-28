@@ -164,6 +164,7 @@ public class SelectUnion extends Query {
         case INTERSECT:
             left.setDistinctIfPossible();
             right.setDistinctIfPossible();
+            result.setDistinct();
             break;
         default:
             throw DbException.getInternalError("type=" + unionType);
@@ -291,6 +292,13 @@ public class SelectUnion extends Query {
     }
 
     @Override
+    public void setSession(SessionLocal currentSession) {
+        super.setSession(currentSession);
+        left.setSession(currentSession);
+        right.setSession(currentSession);
+    }
+
+    @Override
     public ForUpdate getForUpdate() {
         return forUpdate;
     }
@@ -382,7 +390,11 @@ public class SelectUnion extends Query {
 
     @Override
     public boolean allowGlobalConditions() {
-        return left.allowGlobalConditions() && right.allowGlobalConditions();
+        // Adding a global condition to a query with an offset or a fetch limit would
+        // change which rows are selected into the result, so it is not allowed, the
+        // same way as in a plain SELECT
+        return offsetExpr == null && fetchExpr == null && left.allowGlobalConditions()
+                && right.allowGlobalConditions();
     }
 
     @Override

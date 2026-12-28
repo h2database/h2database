@@ -121,8 +121,12 @@ public final class Wildcard extends Expression {
 
     @Override
     public boolean isEverything(ExpressionVisitor visitor) {
-        if (visitor.getType() == ExpressionVisitor.QUERY_COMPARABLE) {
+        switch (visitor.getType()) {
+        case ExpressionVisitor.QUERY_COMPARABLE:
             return true;
+        case ExpressionVisitor.SAFE_TO_EVALUATE_EARLY:
+            // Leave the syntax error to optimize().
+            return false;
         }
         throw DbException.getInternalError(Integer.toString(visitor.getType()));
     }

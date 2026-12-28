@@ -36,6 +36,8 @@ public class ConnectionInfo implements Cloneable {
 
     private static final HashSet<String> IGNORED_BY_PARSER;
 
+    private static final HashSet<String> PASSWORD_SETTINGS;
+
     private Properties prop = new Properties();
     private String originalURL;
     private String url;
@@ -82,7 +84,8 @@ public class ConnectionInfo implements Cloneable {
      */
     public ConnectionInfo(String u, Properties info, String user, Object password) {
         u = remapURL(u);
-        originalURL = url = u;
+        url = u;
+        originalURL = hidePasswords(u);
         if (!u.startsWith(Constants.START_URL)) {
             throw getFormatException();
         }
@@ -162,6 +165,9 @@ public class ConnectionInfo implements Cloneable {
         Collections.addAll(set, commonSettings);
         Collections.addAll(set, settings);
         IGNORED_BY_PARSER = set;
+        set = new HashSet<>(4);
+        Collections.addAll(set, "AUTHZPWD", "PASSWORD");
+        PASSWORD_SETTINGS = set;
     }
 
     private static boolean isKnownSetting(String s) {
@@ -664,7 +670,36 @@ public class ConnectionInfo implements Cloneable {
      * @param url the database url
      */
     public void setOriginalURL(String url) {
-        originalURL = url;
+        originalURL = hidePasswords(url);
+    }
+
+    /**
+     * Remove the values of the settings that contain a password from a database
+     * URL. Such URL is only used for diagnostics, but it is written to the
+     * trace file, sent to the server, and stored there, so it must not contain
+     * the password itself.
+     *
+     * @param url
+     *            the database URL, or {@code null}
+     * @return the URL with empty values of password settings
+     */
+    public static String hidePasswords(String url) {
+        if (url == null) {
+            return null;
+        }
+        int idx = url.indexOf(';');
+        if (idx < 0) {
+            return url;
+        }
+        String[] settings = StringUtils.arraySplit(url.substring(idx + 1), ';', false);
+        for (int i = 0; i < settings.length; i++) {
+            String setting = settings[i];
+            int equal = setting.indexOf('=');
+            if (equal >= 0 && PASSWORD_SETTINGS.contains(StringUtils.toUpperEnglish(setting.substring(0, equal)))) {
+                settings[i] = setting.substring(0, equal + 1);
+            }
+        }
+        return url.substring(0, idx + 1) + StringUtils.arrayCombine(settings, ';');
     }
 
     /**

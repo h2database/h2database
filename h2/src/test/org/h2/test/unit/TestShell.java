@@ -14,6 +14,7 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import org.h2.api.ErrorCode;
 import org.h2.test.TestBase;
 import org.h2.tools.Shell;
 import org.h2.util.Task;
@@ -159,6 +160,10 @@ public class TestShell extends TestBase {
         if (read("").startsWith("Column \"ERROR\" not found")) {
             read("");
         }
+        testOut.println("@best_row_identifier cat sch tab abc true;");
+        readInvalidNumberError();
+        testOut.println("@udts null null null 1,abc;");
+        readInvalidNumberError();
         testOut.println("create table test(id int primary key, name varchar)\n;");
         read("sql> ...>");
         testOut.println("insert into test values(1, 'Hello');");
@@ -228,6 +233,16 @@ public class TestShell extends TestBase {
         testOut.println("exit");
         read("sql>");
         task.get();
+    }
+
+    private void readInvalidNumberError() throws IOException {
+        String line = read("sql> Error:");
+        String expected = "\"abc\" [" + ErrorCode.DATA_CONVERSION_ERROR_1;
+        if (!line.contains(expected)) {
+            // a translated message is followed by the original one
+            line = read("");
+        }
+        assertContains(line, expected);
     }
 
     private String read(String expectedStart) throws IOException {

@@ -293,6 +293,11 @@ public class TableValueConstructor extends Query {
 
     @Override
     public boolean isEverything(ExpressionVisitor visitor) {
+        if (visitor.getType() == ExpressionVisitor.SAFE_TO_EVALUATE_EARLY) {
+            // Result columns do not represent the row expressions and may not
+            // even be initialized when checking a VALUES subquery.
+            return false;
+        }
         ExpressionVisitor v2 = visitor.incrementQueryLevel(1);
         for (Expression e : expressionArray) {
             if (!e.isEverything(v2)) {

@@ -11,6 +11,7 @@ import java.math.RoundingMode;
 import org.h2.api.ErrorCode;
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.TypedValueExpression;
 import org.h2.message.DbException;
 import org.h2.mvstore.db.Store;
@@ -210,6 +211,12 @@ public final class MathFunction extends Function1_2 {
             s.append('9');
         }
         return Double.parseDouble(s.toString());
+    }
+
+    @Override
+    public boolean isEverything(ExpressionVisitor visitor) {
+        return (function != MOD || visitor.getType() != ExpressionVisitor.SAFE_TO_EVALUATE_EARLY)
+                && super.isEverything(visitor);
     }
 
     @Override

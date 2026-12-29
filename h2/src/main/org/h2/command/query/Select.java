@@ -1293,6 +1293,9 @@ public class Select extends Query {
         if (sort != null) {
             cleanupOrder();
         }
+        if (filters.size() > topFilters.size()) {
+            flattenInnerJoins();
+        }
         if (condition != null) {
             condition = condition.optimizeCondition(session);
         }
@@ -1303,9 +1306,45 @@ public class Select extends Query {
         expressionArray = expressions.toArray(new Expression[0]);
     }
 
+    private void flattenInnerJoins() {
+        // An ON condition can guard a later ON or WHERE expression. Mixing them
+        // into a single AND would let the optimizer evaluate them in any order.
+        if (condition != null && !condition.isEverything(ExpressionVisitor.SAFE_TO_EVALUATE_EARLY_VISITOR)) {
+            return;
+        }
+        for (TableFilter f : filters) {
+            Expression on = f.getJoinCondition();
+            if (on != null && !on.isEverything(ExpressionVisitor.SAFE_TO_EVALUATE_EARLY_VISITOR)) {
+                return;
+            }
+        }
+        Expression where = condition;
+        condition = null;
+        for (int i = 0; i < topFilters.size(); i++) {
+            TableFilter top = topFilters.get(i);
+            for (TableFilter join; (join = top.getJoin()) != null && !join.isJoinOuter(); top = join) {
+                Expression on = join.getJoinCondition();
+                if (on != null) {
+                    addCondition(on);
+                    join.removeJoinCondition();
+                }
+                top.removeJoin();
+                topFilters.add(++i, join);
+            }
+        }
+        if (where != null) {
+            addCondition(where);
+        }
+    }
+
     @Override
     public void preparePlan() {
-        if (condition != null) {
+        // Apply the same restriction to index bounds and early table filters.
+        Expression filterCondition = condition;
+        if (filterCondition != null && filters.size() > topFilters.size()) {
+            filterCondition = ConditionAndOr.getEarlyCondition(filterCondition);
+        }
+        if (filterCondition != null) {
             for (TableFilter f : filters) {
                 // outer joins: must not add index conditions such as
                 // "c is null" - example:
@@ -1315,11 +1354,11 @@ public class Select extends Query {
                 // select p, c from parent
                 // left outer join child on p = pc where c is null;
                 if (!f.isJoinOuter() && !f.isJoinOuterIndirect()) {
-                    condition.createIndexConditions(session, f);
+                    filterCondition.createIndexConditions(session, f);
                 }
             }
         }
-        cost = preparePlan(session.isParsingCreateView());
+        cost = preparePlan(session.isParsingCreateView(), filterCondition);
         if (distinct && getDatabase().getSettings().optimizeDistinct && !isGroupQuery && filters.size() == 1
                 && expressions.size() == 1 && condition == null) {
             Expression expr = expressions.get(0);
@@ -1431,11 +1470,11 @@ public class Select extends Query {
         }
     }
 
-    private double preparePlan(boolean parse) {
+    private double preparePlan(boolean parse, Expression filterCondition) {
         TableFilter[] topArray = topFilters.toArray(new TableFilter[0]);
         for (TableFilter t : topArray) {
             t.createIndexConditions();
-            t.setFullCondition(condition);
+            t.setFullCondition(filterCondition);
         }
 
         Optimizer optimizer = new Optimizer(topArray, condition, session);

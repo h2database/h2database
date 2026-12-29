@@ -7,6 +7,7 @@ package org.h2.expression.function;
 
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.TypedValueExpression;
 import org.h2.expression.ValueExpression;
 import org.h2.message.DbException;
@@ -73,6 +74,11 @@ public final class CastSpecification extends Function1_2 {
         throw DbException.getUnsupportedException(
                 type.getSQL(v.getType().getSQL(new StringBuilder("CAST with template from "), HasSQL.TRACE_SQL_FLAGS)
                         .append(" to "), HasSQL.DEFAULT_SQL_FLAGS).toString());
+    }
+
+    @Override
+    public boolean isEverything(ExpressionVisitor visitor) {
+        return visitor.getType() != ExpressionVisitor.SAFE_TO_EVALUATE_EARLY && super.isEverything(visitor);
     }
 
     @Override

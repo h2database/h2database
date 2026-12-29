@@ -2878,32 +2878,7 @@ public final class Parser extends ParserBase {
     private void parseSelectFromPart(Select command) {
         do {
             TableFilter top = readTableReference();
-            command.addTableFilter(top, true);
-            boolean isOuter = false;
-            for (;;) {
-                TableFilter n = top.getNestedJoin();
-                if (n != null) {
-                    n.visit(f -> command.addTableFilter(f, false));
-                }
-                TableFilter join = top.getJoin();
-                if (join == null) {
-                    break;
-                }
-                isOuter = isOuter | join.isJoinOuter();
-                if (isOuter) {
-                    command.addTableFilter(join, false);
-                } else {
-                    // make flat so the optimizer can work better
-                    Expression on = join.getJoinCondition();
-                    if (on != null) {
-                        command.addCondition(on);
-                    }
-                    join.removeJoinCondition();
-                    top.removeJoin();
-                    command.addTableFilter(join, true);
-                }
-                top = join;
-            }
+            top.visit(filter -> command.addTableFilter(filter, filter == top));
         } while (readIf(COMMA));
     }
 

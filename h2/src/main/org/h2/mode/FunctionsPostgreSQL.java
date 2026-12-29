@@ -11,6 +11,7 @@ import java.util.StringJoiner;
 import org.h2.api.ErrorCode;
 import org.h2.command.Parser;
 import org.h2.engine.Constants;
+import org.h2.engine.Right;
 import org.h2.engine.RightOwner;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.User;
@@ -388,6 +389,7 @@ public final class FunctionsPostgreSQL extends ModeFunction {
         } else {
             t = new Parser(session).parseTableName(tableOidOrName.getString());
         }
+        session.getUser().checkTableRight(t, Right.SELECT);
         return ValueBigint.get(t.getDiskSpaceUsed(total, false));
     }
 

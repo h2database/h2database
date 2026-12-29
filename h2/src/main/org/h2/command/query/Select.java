@@ -31,6 +31,7 @@ import org.h2.expression.ExpressionList;
 import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.Parameter;
 import org.h2.expression.Wildcard;
+import org.h2.expression.aggregate.Aggregate;
 import org.h2.expression.analysis.DataAnalysisOperation;
 import org.h2.expression.analysis.Window;
 import org.h2.expression.condition.Comparison;
@@ -1719,16 +1720,19 @@ public class Select extends Query {
     public void addGlobalCondition(Parameter param, int columnId, int comparisonType) {
         addParameter(param);
         Expression comp;
-        Expression col = expressions.get(columnId);
-        col = col.getNonAliasExpression();
+        Expression expr = expressions.get(columnId);
+        Expression col = expr.getNonAliasExpression();
         if (col.isEverything(ExpressionVisitor.QUERY_COMPARABLE_VISITOR)) {
-            comp = new Comparison(comparisonType, col, param, false);
+            ExpressionColumn alias = isGroupQuery && !isWindowQuery && expr instanceof Alias && col instanceof Aggregate
+                    && col.isEverything(ExpressionVisitor.DETERMINISTIC_VISITOR)
+                    ? getHavingAlias(columnId) : null;
+            comp = alias != null ? new Comparison(comparisonType, alias, param, false)
+                    : new Comparison(comparisonType, col, param, false).optimize(session);
         } else {
             // this condition will always evaluate to true, but need to
             // add the parameter, so it can be set later
-            comp = new Comparison(Comparison.EQUAL_NULL_SAFE, param, param, false);
+            comp = new Comparison(Comparison.EQUAL_NULL_SAFE, param, param, false).optimize(session);
         }
-        comp = comp.optimize(session);
         if (isWindowQuery) {
             if (qualifyIndex >= 0) {
                 // the original QUALIFY condition was moved into expressions
@@ -1751,6 +1755,27 @@ public class Select extends Query {
         } else {
             condition = addGlobalCondition(condition, comp);
         }
+    }
+
+    private ExpressionColumn getHavingAlias(int columnId) {
+        // The index parses the plan SQL again. Write the alias into HAVING so the
+        // parser can reuse the aggregate instead of creating a second one.
+        Database db = getDatabase();
+        String name = expressions.get(columnId).getAlias(session, columnId);
+        ExpressionColumn alias = new ExpressionColumn(db, null, null, name);
+        // Source columns and earlier select list items take precedence.
+        for (TableFilter filter : filters) {
+            alias.mapColumns(filter, 0, Expression.MAP_INITIAL);
+            if (alias.getColumn() != null) {
+                return null;
+            }
+        }
+        for (int i = 0; i < columnId; i++) {
+            if (db.equalsIdentifiers(name, expressions.get(i).getAlias(session, i))) {
+                return null;
+            }
+        }
+        return alias;
     }
 
     private static Expression addGlobalCondition(Expression condition, Expression additional) {

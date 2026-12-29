@@ -22,6 +22,7 @@ Change Log
 <h2>Next Version (unreleased)</h2>
 <ul>
     <li>PR # 4695: User-defined table functions fail when the result has an ENUM, ROW, GEOMETRY(type) or parameterized ARRAY column</li>
+    <li>Encrypted database files use 600000 instead of 10 PBKDF2 iterations if they are created by this version</li>
     <li>Issue #4318: Nested IN subqueries are very slow after the transaction changed their tables</li>
     <li>Issue #4608: MERGE locks every matched row before testing WHEN MATCHED AND</li>
     <li>Issue #4062: INSERT ... ON DUPLICATE KEY UPDATE fails with NullPointerException or updates wrong rows when a column of the conflicting key is not listed or set to DEFAULT</li>

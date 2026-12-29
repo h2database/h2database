@@ -45,6 +45,7 @@ public class TestRights extends TestDb {
         testOpenNonAdminWithMode();
         testLegacyMetaSourceHidden();
         testEstimatedEnvelopeRights();
+        testDiskSpaceUsedRights();
         testDuplicateKeyInsertOnly();
         testForceViewOwnerRights();
         testRevokeViewOwnerRights();
@@ -353,6 +354,27 @@ public class TestRights extends TestDb {
         rs = stat2.executeQuery("call estimated_envelope('PUBLIC.TEST', 'G')");
         assertTrue(rs.next());
         assertEquals("POINT (12.5 41.75)", rs.getString(1));
+        conn2.close();
+        conn.close();
+    }
+
+    private void testDiskSpaceUsedRights() throws SQLException {
+        deleteDb("rights");
+        Connection conn = getConnection("rights");
+        stat = conn.createStatement();
+        stat.execute("create table test(id int primary key)");
+        stat.execute("insert into test values (1)");
+        stat.execute("create user test password 'test'");
+        ResultSet rs = stat.executeQuery("call disk_space_used('TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
+        Connection conn2 = getConnection("rights", "test", getPassword("test"));
+        Statement stat2 = conn2.createStatement();
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2, "call disk_space_used('PUBLIC.TEST')");
+        stat.execute("grant select on test to test");
+        rs = stat2.executeQuery("call disk_space_used('PUBLIC.TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
         conn2.close();
         conn.close();
     }

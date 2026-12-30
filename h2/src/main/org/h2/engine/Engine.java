@@ -199,6 +199,12 @@ public final class Engine {
             session.setOldInformationSchema(true);
         }
         if (ci.getProperty("JMX", false)) {
+            if (!user.isAdmin()) {
+                // the MBean reports the sessions of all users and allows the
+                // trace level to be changed, both of which require admin rights
+                database.removeSession(session);
+                throw DbException.get(ErrorCode.ADMIN_RIGHTS_REQUIRED);
+            }
             try {
                 Utils.callStaticMethod(
                         "org.h2.jmx.DatabaseInfo.registerMBean", ci, database);

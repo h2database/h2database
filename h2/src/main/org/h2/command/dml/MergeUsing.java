@@ -228,9 +228,6 @@ public final class MergeUsing extends DataChangeStatement {
 
     @Override
     void doPrepare() {
-        onCondition.addFilterConditions(sourceTableFilter);
-        onCondition.addFilterConditions(targetTableFilter);
-
         onCondition.mapColumns(sourceTableFilter, 0, Expression.MAP_INITIAL);
         onCondition.mapColumns(targetTableFilter, 0, Expression.MAP_INITIAL);
 

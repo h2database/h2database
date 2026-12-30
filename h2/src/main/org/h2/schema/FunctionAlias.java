@@ -25,6 +25,7 @@ import org.h2.expression.Alias;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
 import org.h2.jdbc.JdbcConnection;
+import org.h2.jdbc.JdbcResultSetMetaData;
 import org.h2.message.DbException;
 import org.h2.message.Trace;
 import org.h2.result.LocalResult;
@@ -392,7 +393,9 @@ public final class FunctionAlias extends UserDefinedFunction {
                     int precision = meta.getPrecision(i + 1);
                     int scale = meta.getScale(i + 1);
                     TypeInfo typeInfo;
-                    if (columnType == Value.ARRAY && columnTypeName.endsWith(" ARRAY")) {
+                    if (meta instanceof JdbcResultSetMetaData) {
+                        typeInfo = ((JdbcResultSetMetaData) meta).getColumnTypeInfo(i + 1);
+                    } else if (columnType == Value.ARRAY && columnTypeName.endsWith(" ARRAY")) {
                         typeInfo = TypeInfo
                                 .getTypeInfo(Value.ARRAY, -1L, 0,
                                         TypeInfo.getTypeInfo(DataType.getTypeByName(
@@ -411,8 +414,10 @@ public final class FunctionAlias extends UserDefinedFunction {
                 for (int i = 0; i < maxrows && rs.next(); i++) {
                     Value[] list = new Value[columnCount];
                     for (int j = 0; j < columnCount; j++) {
-                        list[j] = ValueToObjectConverter.objectToValue(session, rs.getObject(j + 1),
-                                columns[j].getType().getValueType());
+                        TypeInfo type = columns[j].getType();
+                        Value v = ValueToObjectConverter.objectToValue(session, rs.getObject(j + 1),
+                                type.getValueType());
+                        list[j] = meta instanceof JdbcResultSetMetaData ? v.convertTo(type, session) : v;
                     }
                     result.addRow(list);
                 }

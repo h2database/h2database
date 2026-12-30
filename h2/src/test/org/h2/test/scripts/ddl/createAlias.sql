@@ -157,3 +157,16 @@ SELECT * FROM V_TEST;
 
 CREATE ALIAS 1;
 > exception SYNTAX_ERROR_2
+
+CREATE TABLE TYPED(A VARCHAR(10) ARRAY, B INTEGER ARRAY ARRAY, E ENUM('x', 'y'), R ROW(P INTEGER), G GEOMETRY(POINT))
+    AS VALUES (ARRAY['a'], ARRAY[ARRAY[1]], 'y', ROW(1), 'POINT (1 2)');
+> ok
+
+CREATE ALIAS FTYPED AS $$ ResultSet t(Connection c) throws SQLException {return c.prepareStatement("TABLE TYPED").executeQuery();} $$;
+> ok
+
+SELECT * FROM FTYPED();
+> A   B     E R       G
+> --- ----- - ------- -----------
+> [a] [[1]] y ROW (1) POINT (1 2)
+> rows: 1

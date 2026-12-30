@@ -173,6 +173,30 @@ public final class MVStore implements AutoCloseable {
      */
     private final AtomicBoolean storeOperationInProgress = new AtomicBoolean();
 
+    /**
+     * Set while a set of root references for a new stored version is being collected,
+     * to indicate that map modifications have to be paused.
+     */
+    private volatile boolean mapOperationsPaused;
+
+    /**
+     * The thread which has paused map modifications, it is allowed to modify maps meanwhile.
+     */
+    private volatile Thread mapOperationsPausingThread;
+
+    /**
+     * Number of map modifications in progress across all threads.
+     */
+    private final AtomicInteger runningMapOperations = new AtomicInteger();
+
+    /**
+     * Per-thread counter of nested map modifications of the current thread.
+     * A nested modification (one made from within another one, for example, from a decision maker)
+     * is not paused when a pause is checked, because the outermost one is already accounted for
+     * and is being waited for by the collecting thread anyway.
+     */
+    private static final ThreadLocal<Integer> nestedMapOperations = ThreadLocal.withInitial(() -> 0);
+
     private volatile int state;
 
     private volatile long closingThreadId;
@@ -1001,6 +1025,30 @@ public final class MVStore implements AutoCloseable {
     }
 
     private ArrayList<Page<?,?>> collectChangedMapRoots(long version) {
+        Thread currentThread = Thread.currentThread();
+        mapOperationsPausingThread = currentThread;
+        mapOperationsPaused = true;
+        try {
+            // Wait for completion of all map modifications, which are already in flight,
+            // to ensure that the collected below set of root references constitutes a
+            // consistent snapshot of all the maps, taken at a single point in time,
+            // regardless of the order in which individual maps are processed.
+            // A snapshot, which is not consistent in that sense, may leave a modification
+            // of a regular map without the corresponding undo log record of a transactional
+            // map (undo log entries are written before the data is changed and removed only
+            // after the data is committed or reverted), and therefore make the modification
+            // irreversible on re-opening after a crash, thus breaking atomicity of committed
+            // transactions.
+            while (runningMapOperations.get() > nestedMapOperations.get()) {
+                Thread.yield();
+            }
+            return doCollectChangedMapRoots(version);
+        } finally {
+            mapOperationsPaused = false;
+        }
+    }
+
+    private ArrayList<Page<?,?>> doCollectChangedMapRoots(long version) {
         long lastStoredVersion = version - 2;
         ArrayList<Page<?,?>> changed = new ArrayList<>();
         for (Iterator<MVMap<?, ?>> iter = maps.values().iterator(); iter.hasNext(); ) {
@@ -1026,6 +1074,33 @@ public final class MVStore implements AutoCloseable {
             changed.add(rootReference.root);
         }
         return changed;
+    }
+
+    /**
+     * Wait until the currently collected set of root references is complete,
+     * unless the calling thread is the one collecting them or the modification
+     * is a nested one (already accounted for by the enclosing modification).
+     * This ensures that a map modification is either fully included into the
+     * collected set of root references, or not started until collection is over.
+     */
+    void beforeMapOperation() {
+        boolean nested = nestedMapOperations.get() > 0;
+        Thread currentThread = Thread.currentThread();
+        do {
+            nestedMapOperations.set(nestedMapOperations.get() + 1);
+            runningMapOperations.incrementAndGet();
+            if (nested || !mapOperationsPaused || currentThread == mapOperationsPausingThread) {
+                return;
+            }
+            runningMapOperations.decrementAndGet();
+            nestedMapOperations.set(nestedMapOperations.get() - 1);
+            Thread.yield();
+        } while (true);
+    }
+
+    void afterMapOperation() {
+        runningMapOperations.decrementAndGet();
+        nestedMapOperations.set(nestedMapOperations.get() - 1);
     }
 
     public long getTimeAbsolute() {

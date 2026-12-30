@@ -174,6 +174,7 @@ import org.h2.test.synth.TestJoin;
 import org.h2.test.synth.TestKill;
 import org.h2.test.synth.TestKillRestart;
 import org.h2.test.synth.TestKillRestartMulti;
+import org.h2.test.synth.TestTornCommit;
 import org.h2.test.synth.TestLimit;
 import org.h2.test.synth.TestMultiThreaded;
 import org.h2.test.synth.TestNestedJoins;
@@ -915,6 +916,7 @@ kill -9 `jps -l | grep "org.h2.test." | cut -d " " -f 1`
             addTest(new TestRandomCompare());
             addTest(new TestKillRestart());
             addTest(new TestKillRestartMulti());
+            addTest(new TestTornCommit());
             addTest(new TestMultiThreaded());
             addTest(new TestOuterJoins());
             addTest(new TestNestedJoins());

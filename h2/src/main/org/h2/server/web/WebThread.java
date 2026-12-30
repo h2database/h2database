@@ -238,9 +238,13 @@ class WebThread extends WebApp implements Runnable {
         output.write(status.getBytes(StandardCharsets.ISO_8859_1));
         if (bytes != null) {
             output.write(RN);
-            String contentLength = "Content-Length: " + bytes.length;
-            trace(contentLength);
-            output.write(contentLength.getBytes(StandardCharsets.ISO_8859_1));
+            // these bodies are plain text and some of them repeat the request,
+            // so a browser must not be left to guess the type and render them
+            String headers = "Content-Type: text/plain; charset=utf-8\r\n"
+                    + "X-Content-Type-Options: nosniff\r\n"
+                    + "Content-Length: " + bytes.length;
+            trace(headers);
+            output.write(headers.getBytes(StandardCharsets.ISO_8859_1));
             output.write(RNRN);
             output.write(bytes);
         } else {

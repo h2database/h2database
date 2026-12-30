@@ -45,6 +45,8 @@ public class TestRights extends TestDb {
         testOpenNonAdminWithMode();
         testLegacyMetaSourceHidden();
         testEstimatedEnvelopeRights();
+        testPgRelationSizeRights();
+        testDiskSpaceUsedRights();
         testDuplicateKeyInsertOnly();
         testForceViewOwnerRights();
         testRevokeViewOwnerRights();
@@ -353,6 +355,62 @@ public class TestRights extends TestDb {
         rs = stat2.executeQuery("call estimated_envelope('PUBLIC.TEST', 'G')");
         assertTrue(rs.next());
         assertEquals("POINT (12.5 41.75)", rs.getString(1));
+        conn2.close();
+        conn.close();
+    }
+
+    private void testPgRelationSizeRights() throws SQLException {
+        deleteDb("rights-pg");
+        Connection conn = getConnection("rights-pg;MODE=PostgreSQL");
+        stat = conn.createStatement();
+        stat.execute("create table test(id int primary key)");
+        stat.execute("insert into test values (1)");
+        stat.execute("create user test password 'test'");
+        ResultSet rs = stat.executeQuery("call pg_relation_size('TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
+        Connection conn2 = getConnection("rights-pg;MODE=PostgreSQL", "test", getPassword("test"));
+        Statement stat2 = conn2.createStatement();
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2,
+                "call pg_relation_size('PUBLIC.TEST')");
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2,
+                "call pg_total_relation_size('PUBLIC.TEST')");
+        // resolve the table OID to test the by-OID resolution path as well
+        stat.execute("set mode regular");
+        rs = stat.executeQuery("call db_object_id('TABLE', 'PUBLIC', 'TEST')");
+        rs.next();
+        int oid = rs.getInt(1);
+        stat.execute("set mode postgresql");
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2,
+                "call pg_relation_size(" + oid + ")");
+        stat.execute("grant select on test to test");
+        rs = stat2.executeQuery("call pg_relation_size('PUBLIC.TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
+        rs = stat2.executeQuery("call pg_total_relation_size('PUBLIC.TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
+        conn2.close();
+        conn.close();
+    }
+
+    private void testDiskSpaceUsedRights() throws SQLException {
+        deleteDb("rights");
+        Connection conn = getConnection("rights");
+        stat = conn.createStatement();
+        stat.execute("create table test(id int primary key)");
+        stat.execute("insert into test values (1)");
+        stat.execute("create user test password 'test'");
+        ResultSet rs = stat.executeQuery("call disk_space_used('TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
+        Connection conn2 = getConnection("rights", "test", getPassword("test"));
+        Statement stat2 = conn2.createStatement();
+        assertThrows(ErrorCode.NOT_ENOUGH_RIGHTS_FOR_1, stat2, "call disk_space_used('PUBLIC.TEST')");
+        stat.execute("grant select on test to test");
+        rs = stat2.executeQuery("call disk_space_used('PUBLIC.TEST')");
+        assertTrue(rs.next());
+        assertTrue(rs.getLong(1) >= 0);
         conn2.close();
         conn.close();
     }

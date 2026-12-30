@@ -42,10 +42,14 @@ public class TestDuplicateKeyUpdate extends TestDb {
         testPrimaryKeyAndUniqueKey(conn);
         testUpdateCountAndQualifiedNames(conn);
         testEnum(conn);
+        testDuplicateOnDefault(conn);
+        testNullsDistinct(conn);
+        testDuplicateOnUniqueInclude(conn);
         conn.close();
         deleteDb("duplicateKeyUpdate");
         testQualifiedNamesCaseSensitivity(false);
         testQualifiedNamesCaseSensitivity(true);
+        testAllowLiterals();
     }
 
     private void testQualifiedNamesCaseSensitivity(boolean caseInsensitive) throws SQLException {
@@ -348,6 +352,74 @@ public class TestDuplicateKeyUpdate extends TestDb {
         assertEquals(1, ps.executeUpdate());
         assertEquals(0, ps.executeUpdate());
         stat.execute("drop table test");
+    }
+
+    private void testDuplicateOnDefault(Connection conn) throws SQLException {
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, A INT DEFAULT 0, B INT DEFAULT 0, C INT, UNIQUE(A, B))");
+        stat.execute("INSERT INTO TEST VALUES (1, 0, 0, 0), (2, 0, 1, 0)");
+        String update = " ON DUPLICATE KEY UPDATE C = C + 1";
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID) VALUES 3" + update));
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID, A) VALUES (3, 0)" + update));
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID, A, B) VALUES (3, 0, DEFAULT)" + update));
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID) SELECT 3" + update));
+        ResultSet rs = stat.executeQuery("SELECT C FROM TEST ORDER BY ID");
+        assertTrue(rs.next());
+        assertEquals(4, rs.getInt(1));
+        assertTrue(rs.next());
+        assertEquals(0, rs.getInt(1));
+        assertFalse(rs.next());
+        stat.execute("DROP TABLE TEST");
+        stat.execute("CREATE TABLE TEST(ID INT DEFAULT 1 PRIMARY KEY, C INT)");
+        stat.execute("INSERT INTO TEST VALUES (1, 0)");
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(C) VALUES 0" + update));
+        stat.execute("DROP TABLE TEST");
+    }
+
+    private void testNullsDistinct(Connection conn) throws SQLException {
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, A INT, C INT, UNIQUE NULLS NOT DISTINCT (A))");
+        stat.execute("INSERT INTO TEST VALUES (1, NULL, 0)");
+        String update = " ON DUPLICATE KEY UPDATE C = C + 1";
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID) VALUES 2" + update));
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID, A) VALUES (2, NULL)" + update));
+        stat.execute("DROP TABLE TEST");
+        stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, A INT, B INT, C INT, UNIQUE NULLS ALL DISTINCT (A, B))");
+        stat.execute("INSERT INTO TEST VALUES (1, NULL, 1, 0)");
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST VALUES (2, NULL, 1, 0)" + update));
+        stat.execute("DROP TABLE TEST");
+    }
+
+    private void testDuplicateOnUniqueInclude(Connection conn) throws SQLException {
+        Statement stat = conn.createStatement();
+        stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, A INT, B INT, C INT)");
+        stat.execute("CREATE UNIQUE INDEX TEST_A ON TEST(A) INCLUDE(B)");
+        stat.execute("INSERT INTO TEST VALUES (1, 1, 10, 0)");
+        String update = " ON DUPLICATE KEY UPDATE C = C + 1";
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID, A) VALUES (2, 1)" + update));
+        assertEquals(2, stat.executeUpdate("INSERT INTO TEST(ID, A, B) VALUES (2, 1, 20)" + update));
+        ResultSet rs = stat.executeQuery("SELECT C FROM TEST");
+        assertTrue(rs.next());
+        assertEquals(2, rs.getInt(1));
+        assertFalse(rs.next());
+        stat.execute("DROP TABLE TEST");
+    }
+
+    private void testAllowLiterals() throws SQLException {
+        try (Connection conn = getConnection("mem:duplicateKeyUpdate;MODE=MySQL")) {
+            Statement stat = conn.createStatement();
+            stat.execute("CREATE TABLE TEST(ID INT PRIMARY KEY, V VARCHAR(10))");
+            stat.execute("SET ALLOW_LITERALS NONE");
+            for (String source : new String[] { "VALUES (?, ?)", "SELECT ?, ?" }) {
+                PreparedStatement prep = conn.prepareStatement(
+                        "INSERT INTO TEST " + source + " ON DUPLICATE KEY UPDATE V = VALUES(V)");
+                prep.setInt(1, 1);
+                prep.setString(2, "a");
+                prep.executeUpdate();
+                prep.setString(2, "b");
+                assertEquals(2, prep.executeUpdate());
+            }
+        }
     }
 
 }

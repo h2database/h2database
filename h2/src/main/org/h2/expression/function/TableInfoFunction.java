@@ -51,6 +51,7 @@ public final class TableInfoFunction extends Function1_2 {
         Table table = new Parser(session).parseTableName(v1.getString());
         l: switch (function) {
         case DISK_SPACE_USED:
+            session.getUser().checkTableRight(table, Right.SELECT);
             v1 = ValueBigint.get(table.getDiskSpaceUsed(false, false));
             break;
         case ESTIMATED_ENVELOPE: {

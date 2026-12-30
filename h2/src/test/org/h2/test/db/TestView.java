@@ -23,6 +23,8 @@ public class TestView extends TestDb {
 
     private static int x;
 
+    private static int aggregateCalls;
+
     /**
      * Run just this test.
      *
@@ -36,6 +38,7 @@ public class TestView extends TestDb {
     public void test() throws SQLException {
         deleteDb("view");
         testSubSubQuery();
+        testAggregateAliasInDerivedTable();
         testExistsPredicateInDerivedTableCondition();
         testSubQueryViewIndexCache();
         testInnerSelectWithRownum();
@@ -65,6 +68,49 @@ public class TestView extends TestDb {
                 "where sp.a = 1 and sp.b = 1 and sp.c = 1");
         assertTrue(rs.next());
         conn.close();
+    }
+
+    /**
+     * Counts calls to the argument of an aggregate.
+     *
+     * @param value the input value
+     * @return the same value
+     */
+    public static int countCalls(int value) {
+        aggregateCalls++;
+        return value;
+    }
+
+    private void testAggregateAliasInDerivedTable() throws SQLException {
+        try (Connection conn = getConnection("view"); Statement stat = conn.createStatement()) {
+            stat.execute("CREATE ALIAS COUNT_CALLS DETERMINISTIC FOR '" + getClass().getName() + ".countCalls'");
+            stat.execute("CREATE TABLE DOCS(G INT, V INT)");
+            stat.execute("INSERT INTO DOCS VALUES (1, 1), (1, 2), (2, 3), (2, 4)");
+            String query = "SELECT * FROM (SELECT G, SUM(COUNT_CALLS(V)) AS HITS FROM DOCS GROUP BY G) Q WHERE HITS ";
+            for (String condition : new String[] { "> 4", "BETWEEN 6 AND 8" }) {
+                aggregateCalls = 0;
+                try (ResultSet rs = stat.executeQuery(query + condition)) {
+                    assertTrue(rs.next());
+                    assertEquals(2, rs.getInt(1));
+                    assertEquals(7, rs.getInt(2));
+                    assertFalse(rs.next());
+                }
+                assertEquals(4, aggregateCalls);
+            }
+            // HAVING would resolve the alias to a source column or an earlier select item.
+            for (String sql : new String[] {
+                    "SELECT * FROM (SELECT G, SUM(V) AS V FROM DOCS GROUP BY G) Q WHERE V > 4",
+                    "SELECT * FROM (SELECT G AS H, SUM(V) AS H FROM DOCS GROUP BY G) Q(K, S) WHERE S > 4" }) {
+                try (ResultSet rs = stat.executeQuery(sql)) {
+                    assertTrue(rs.next());
+                    assertEquals(2, rs.getInt(1));
+                    assertEquals(7, rs.getInt(2));
+                    assertFalse(rs.next());
+                }
+            }
+            stat.execute("DROP TABLE DOCS");
+            stat.execute("DROP ALIAS COUNT_CALLS");
+        }
     }
 
     private void testExistsPredicateInDerivedTableCondition() throws SQLException {

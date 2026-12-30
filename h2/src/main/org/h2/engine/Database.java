@@ -502,7 +502,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 DbException.traceThrowable(e);
             }
         }
-        Engine.close(databaseName);
+        Engine.close(this);
         throw DbException.get(ErrorCode.DATABASE_IS_CLOSED);
     }
 
@@ -1310,7 +1310,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         } finally {
-            Engine.close(databaseName);
+            Engine.close(this);
         }
         if (failure != null) {
             throw failure;

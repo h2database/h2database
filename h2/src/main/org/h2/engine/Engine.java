@@ -349,20 +349,25 @@ public final class Engine {
     }
 
     /**
-     * Called after a database has been closed, to remove the object from the
-     * list of open databases.
+     * Called after a database has been closed, to remove its own registration
+     * without affecting another instance of the same database.
      *
-     * @param name the database name
+     * @param database the closed database instance
      */
-    static void close(String name) {
-        if (JMX) {
-            try {
-                Utils.callStaticMethod("org.h2.jmx.DatabaseInfo.unregisterMBean", name);
-            } catch (Exception e) {
-                throw DbException.get(ErrorCode.FEATURE_NOT_SUPPORTED_1, e, "JMX");
-            }
-        }
+    static void close(Database database) {
+        String name = database.getName();
         synchronized (DATABASES) {
+            DatabaseHolder holder = DATABASES.get(name);
+            if (holder != null && holder.database != database) {
+                return;
+            }
+            if (JMX) {
+                try {
+                    Utils.callStaticMethod("org.h2.jmx.DatabaseInfo.unregisterMBean", name);
+                } catch (Exception e) {
+                    throw DbException.get(ErrorCode.FEATURE_NOT_SUPPORTED_1, e, "JMX");
+                }
+            }
             DATABASES.remove(name);
         }
     }

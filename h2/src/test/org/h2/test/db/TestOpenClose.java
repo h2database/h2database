@@ -89,11 +89,23 @@ public class TestOpenClose extends TestDb {
             return;
         }
         deleteDb("openClose");
-        Connection conn;
-        conn = getConnection("jdbc:h2:" + getBaseDir() + "/openClose;FILE_LOCK=FS");
-        assertThrows(ErrorCode.DATABASE_ALREADY_OPEN_1,
-                () -> getConnection("jdbc:h2:" + getBaseDir() + "/openClose;FILE_LOCK=FS;OPEN_NEW=TRUE"));
-        conn.close();
+        String url = "jdbc:h2:" + getBaseDir() + "/openClose;FILE_LOCK=FS";
+        try (Connection conn = getConnection(url)) {
+            conn.createStatement().execute("CREATE TABLE TEST(ID INT PRIMARY KEY)");
+            conn.createStatement().execute("INSERT INTO TEST VALUES (1)");
+            assertThrows(ErrorCode.DATABASE_ALREADY_OPEN_1,
+                    () -> getConnection(url + ";OPEN_NEW=TRUE"));
+            try (Connection next = getConnection(url);
+                    ResultSet rs = next.createStatement().executeQuery("SELECT ID FROM TEST")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
+        }
+        try (Connection conn = getConnection(url);
+                ResultSet rs = conn.createStatement().executeQuery("SELECT ID FROM TEST")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1));
+        }
     }
 
     private void testErrorMessageWrongSplit() throws Exception {

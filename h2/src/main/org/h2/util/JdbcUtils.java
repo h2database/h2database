@@ -630,7 +630,7 @@ public class JdbcUtils {
         DatabaseMetaData meta = conn.getMetaData();
         if (isBuiltIn(sql, "@best_row_identifier")) {
             String[] p = split(sql);
-            int scale = p[4] == null ? 0 : Integer.parseInt(p[4]);
+            int scale = p[4] == null ? 0 : parseInt(p[4]);
             boolean nullable = Boolean.parseBoolean(p[5]);
             return meta.getBestRowIdentifier(p[1], p[2], p[3], scale, nullable);
         } else if (isBuiltIn(sql, "@catalogs")) {
@@ -686,7 +686,7 @@ public class JdbcUtils {
                 String[] t = StringUtils.arraySplit(p[4], ',', false);
                 types = new int[t.length];
                 for (int i = 0; i < t.length; i++) {
-                    types[i] = Integer.parseInt(t[i]);
+                    types[i] = parseInt(t[i]);
                 }
             }
             return meta.getUDTs(p[1], p[2], p[3], types);
@@ -762,6 +762,14 @@ public class JdbcUtils {
      */
     public static boolean isBuiltIn(String sql, String builtIn) {
         return sql.regionMatches(true, 0, builtIn, 0, builtIn.length());
+    }
+
+    private static int parseInt(String s) throws SQLException {
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            throw DbException.getJdbcSQLException(ErrorCode.DATA_CONVERSION_ERROR_1, e, s);
+        }
     }
 
     /**

@@ -2014,11 +2014,19 @@ public class Select extends Query {
                     rowNumber++;
                     int groupSize = groupIndex.length;
                     Value[] keyValues = new Value[groupSize];
-                    // update group
-                    for (int i = 0; i < groupSize; i++) {
-                        int idx = groupIndex[i];
-                        Expression expr = expressions.get(idx);
-                        keyValues[i] = expr.getValue(getSession());
+                    // update group; clear the current group first, so that
+                    // group key expressions are evaluated against the
+                    // current source row and do not read values cached for
+                    // the current group
+                    Object[] currentGroupData = groupData.clearCurrentGroupExprData();
+                    try {
+                        for (int i = 0; i < groupSize; i++) {
+                            int idx = groupIndex[i];
+                            Expression expr = expressions.get(idx);
+                            keyValues[i] = expr.getValue(getSession());
+                        }
+                    } finally {
+                        groupData.restoreCurrentGroupExprData(currentGroupData);
                     }
 
                     Value[] row = null;

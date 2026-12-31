@@ -79,6 +79,11 @@ public abstract class SelectGroups {
 
         @Override
         public void nextSource() {
+            // Clear the previous group first, so that group key expressions
+            // are evaluated against the current source row and do not read
+            // values cached for the previous group, for example when a
+            // HAVING clause references a select list alias.
+            currentGroupByExprData = null;
             if (groupIndex == null) {
                 currentGroupsKey = ValueRow.EMPTY;
             } else {
@@ -431,6 +436,32 @@ public abstract class SelectGroups {
      */
     public void nextLazyGroup() {
         currentGroupByExprData = new Object[Math.max(exprToIndexInGroupByData.size(), expressions.size())];
+    }
+
+    /**
+     * Clears the current group data while group key expressions are
+     * evaluated in lazy mode, so that they are evaluated against the
+     * current source row and do not read values cached for the current
+     * group, for example when a HAVING clause references a select list
+     * alias. The returned data must be passed to
+     * {@link #restoreCurrentGroupExprData(Object[])} afterwards.
+     *
+     * @return the previous current group data
+     */
+    Object[] clearCurrentGroupExprData() {
+        Object[] data = currentGroupByExprData;
+        currentGroupByExprData = null;
+        return data;
+    }
+
+    /**
+     * Restores the current group data cleared by
+     * {@link #clearCurrentGroupExprData()}.
+     *
+     * @param data the previous current group data
+     */
+    void restoreCurrentGroupExprData(Object[] data) {
+        currentGroupByExprData = data;
     }
 
     /**

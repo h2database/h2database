@@ -278,18 +278,12 @@ public abstract class AbstractAggregate extends DataAnalysisOperation {
 
     @Override
     protected void updateAggregate(SessionLocal session, SelectGroups groupData, int groupRowId) {
-        if (filterCondition == null || filterCondition.getBooleanValue(session)) {
-            if (over != null) {
-                if (over.isOrdered()) {
-                    updateOrderedAggregate(session, groupData, groupRowId, over.getOrderBy());
-                } else {
-                    updateAggregate(session, getWindowData(session, groupData, false));
-                }
-            } else {
-                updateAggregate(session, getGroupData(groupData, false));
-            }
-        } else if (over != null && over.isOrdered()) {
+        if (over != null && over.isOrdered()) {
+            // rememberExpressions evaluates the filter together with the window arguments.
             updateOrderedAggregate(session, groupData, groupRowId, over.getOrderBy());
+        } else if (filterCondition == null || filterCondition.getBooleanValue(session)) {
+            updateAggregate(session, over != null ? getWindowData(session, groupData, false)
+                    : getGroupData(groupData, false));
         }
     }
 

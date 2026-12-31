@@ -228,6 +228,8 @@ public class TestFileSystem extends TestBase {
         in = FileUtils.newInputStream("classpath:/" + resource);
         assertNotNull(in);
         in.close();
+        assertEquals("classpath:/" + resource.substring(0, resource.lastIndexOf('/')),
+                FileUtils.getParent("classpath:/" + resource));
     }
 
     private void testSimpleExpandTruncateSize() throws Exception {

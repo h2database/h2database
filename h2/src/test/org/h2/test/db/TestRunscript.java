@@ -8,6 +8,7 @@ package org.h2.test.db;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
@@ -29,6 +30,7 @@ import org.h2.test.TestBase;
 import org.h2.test.TestDb;
 import org.h2.tools.ChangeFileEncryption;
 import org.h2.tools.Recover;
+import org.h2.tools.RunScript;
 import org.h2.util.Task;
 
 /**
@@ -66,6 +68,7 @@ public class TestRunscript extends TestDb implements Trigger {
         testScriptExcludeTrigger();
         testScriptExcludeRight();
         testRunscriptFromClasspath();
+        testRunscriptFromClasspathWithTool();
         testCancelScript();
         testScriptWithConcurrentCommit();
         testEncoding();
@@ -342,6 +345,13 @@ public class TestRunscript extends TestDb implements Trigger {
         stat.execute("runscript from 'classpath:/org/h2/samples/newsfeed.sql'");
         stat.execute("select * from version");
         conn.close();
+    }
+
+    private void testRunscriptFromClasspathWithTool() throws Exception {
+        deleteDb("runscript");
+        RunScript.execute(getURL("runscript", true), getUser(), getPassword(),
+                "classpath:/org/h2/samples/newsfeed.sql", StandardCharsets.UTF_8,
+                false);
     }
 
     private void testCancelScript() throws Exception {

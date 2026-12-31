@@ -337,6 +337,10 @@ public class FilePathDisk extends FilePath {
 
     @Override
     public FilePath getParent() {
+        if (name.startsWith(CLASSPATH_PREFIX)) {
+            int idx = name.lastIndexOf('/');
+            return idx < 0 ? null : getPath(name.substring(0, idx));
+        }
         Path p = Paths.get(name).getParent();
         return p == null ? null : getPath(p.toString());
     }

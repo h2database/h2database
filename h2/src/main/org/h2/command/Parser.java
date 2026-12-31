@@ -364,6 +364,8 @@ import org.h2.mode.Regclass;
 import org.h2.result.SortOrder;
 import org.h2.schema.Domain;
 import org.h2.schema.FunctionAlias;
+import org.h2.schema.FunctionAlias.ParameterMode;
+import org.h2.schema.FunctionAlias.ProcedureParameter;
 import org.h2.schema.Schema;
 import org.h2.schema.Sequence;
 import org.h2.schema.UserAggregate;
@@ -2257,6 +2259,8 @@ public final class Parser extends ParserBase {
             ifExists = readIfExists(ifExists);
             command.setIfExists(ifExists);
             return command;
+        } else if (readIf("PROCEDURE")) {
+            return parseDropProcedure();
         } else if (readIf("SCHEMA")) {
             boolean ifExists = readIfExists(false);
             DropSchema command = new DropSchema(session);
@@ -2598,10 +2602,21 @@ public final class Parser extends ParserBase {
 
     private FunctionAlias getFunctionAliasWithinPath(String name, Schema schema) {
         UserDefinedFunction userDefinedFunction = findUserDefinedFunctionWithinPath(schema, name);
-        if (userDefinedFunction instanceof FunctionAlias) {
+        if (userDefinedFunction instanceof FunctionAlias && !((FunctionAlias) userDefinedFunction).isProcedure()) {
             return (FunctionAlias) userDefinedFunction;
         }
         throw DbException.get(ErrorCode.FUNCTION_NOT_FOUND_1, name);
+    }
+
+    private DropFunctionAlias parseDropProcedure() {
+        boolean ifExists = readIfExists(false);
+        String aliasName = readIdentifierWithSchema();
+        DropFunctionAlias command = new DropFunctionAlias(session, getSchema());
+        command.setAliasName(aliasName);
+        command.setProcedure(true);
+        ifExists = readIfExists(ifExists);
+        command.setIfExists(ifExists);
+        return command;
     }
 
     private DeallocateProcedure parseDeallocate() {
@@ -3767,6 +3782,9 @@ public final class Parser extends ParserBase {
             return null;
         } else if (userDefinedFunction instanceof FunctionAlias) {
             FunctionAlias functionAlias = (FunctionAlias) userDefinedFunction;
+            if (functionAlias.isProcedure()) {
+                throw DbException.get(ErrorCode.FUNCTION_NOT_FOUND_1, functionName);
+            }
             ArrayList<Expression> argList = Utils.newSmallArrayList();
             if (!readIf(CLOSE_PAREN)) {
                 do {
@@ -6636,6 +6654,8 @@ public final class Parser extends ParserBase {
             return parseCreateMaterializedView(force, orReplace);
         } else if (readIf("ALIAS")) {
             return parseCreateFunctionAlias(force);
+        } else if (readIf("PROCEDURE")) {
+            return parseCreateProcedure(force);
         } else if (readIf("SEQUENCE")) {
             return parseCreateSequence();
         } else if (readIf(USER)) {
@@ -6896,6 +6916,9 @@ public final class Parser extends ParserBase {
         }
         int index = tokenIndex;
         boolean canBeFunction = isIdentifier();
+        if (canBeFunction && readProcedureCallIf(command)) {
+            return command;
+        }
         try {
             command.setExpression(readExpression());
         } catch (DbException e) {
@@ -6919,6 +6942,45 @@ public final class Parser extends ParserBase {
             throw e;
         }
         return command;
+    }
+
+    private boolean readProcedureCallIf(Call command) {
+        int index = tokenIndex;
+        String schemaName = null, name = readIdentifier();
+        if (readIf(DOT)) {
+            if (!isIdentifier()) {
+                setTokenIndex(index);
+                return false;
+            }
+            schemaName = name;
+            name = readIdentifier();
+            if (readIf(DOT)) {
+                if (!isIdentifier()) {
+                    setTokenIndex(index);
+                    return false;
+                }
+                checkDatabaseName(schemaName);
+                schemaName = name;
+                name = readIdentifier();
+            }
+        }
+        if (currentTokenType == OPEN_PAREN) {
+            UserDefinedFunction function = findUserDefinedFunctionWithinPath(
+                    schemaName != null ? database.getSchema(schemaName) : null, name);
+            if (function instanceof FunctionAlias && ((FunctionAlias) function).isProcedure()) {
+                read(OPEN_PAREN);
+                ArrayList<Expression> argList = Utils.newSmallArrayList();
+                if (!readIf(CLOSE_PAREN)) {
+                    do {
+                        argList.add(readExpression());
+                    } while (readIfMore());
+                }
+                command.setProcedure((FunctionAlias) function, argList.toArray(new Expression[0]));
+                return true;
+            }
+        }
+        setTokenIndex(index);
+        return false;
     }
 
     private CreateRole parseCreateRole() {
@@ -7184,6 +7246,69 @@ public final class Parser extends ParserBase {
             read(FOR);
             command.setJavaClassMethod(readStringOrIdentifier());
         }
+        return command;
+    }
+
+    private CreateFunctionAlias parseCreateProcedure(boolean force) {
+        boolean ifNotExists = readIfNotExists();
+        String procedureName = readIdentifierWithSchema();
+        if (isReservedFunctionName(upperName(procedureName))) {
+            throw DbException.get(ErrorCode.FUNCTION_ALIAS_ALREADY_EXISTS_1, procedureName);
+        }
+        CreateFunctionAlias command = new CreateFunctionAlias(session, getSchema());
+        command.setForce(force);
+        command.setAliasName(procedureName);
+        command.setIfNotExists(ifNotExists);
+        ArrayList<ProcedureParameter> parameters = Utils.newSmallArrayList();
+        read(OPEN_PAREN);
+        if (!readIf(CLOSE_PAREN)) {
+            do {
+                ParameterMode mode;
+                if (readIf("OUT")) {
+                    mode = ParameterMode.OUT;
+                } else if (readIf("INOUT")) {
+                    mode = ParameterMode.INOUT;
+                } else {
+                    readIf(IN);
+                    mode = ParameterMode.IN;
+                }
+                String parameterName = readIdentifier();
+                parameters.add(new ProcedureParameter(parameterName, mode, parseDataType()));
+            } while (readIfMore());
+        }
+        int dynamicResultSets = 0;
+        String externalName = null;
+        for (;;) {
+            if (readIf("DYNAMIC")) {
+                read("RESULT");
+                read("SETS");
+                dynamicResultSets = readNonNegativeInt();
+            } else if (readIf("LANGUAGE")) {
+                read("JAVA");
+            } else if (readIf("PARAMETER")) {
+                read("STYLE");
+                read("JAVA");
+            } else if (readIf("READS")) {
+                read("SQL");
+                read("DATA");
+            } else if (readIf("MODIFIES")) {
+                read("SQL");
+                read("DATA");
+            } else if (readIf("CONTAINS", "SQL") || readIf("NO", "SQL") || readIf("DETERMINISTIC")
+                    || readIf(NOT, "DETERMINISTIC")) {
+                // ignored
+            } else if (readIf("EXTERNAL")) {
+                read("NAME");
+                externalName = readStringOrIdentifier();
+            } else {
+                break;
+            }
+        }
+        if (externalName == null) {
+            throw getSyntaxError();
+        }
+        command.setJavaClassMethod(externalName);
+        command.setProcedure(parameters.toArray(new ProcedureParameter[0]), dynamicResultSets);
         return command;
     }
 

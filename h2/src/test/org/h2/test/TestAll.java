@@ -471,6 +471,7 @@ java org.h2.test.TestAll timer
 
         System.setProperty("h2.delayWrongPasswordMin", "0");
         System.setProperty("h2.delayWrongPasswordMax", "0");
+        System.setProperty("h2.fileEncryptionIterations", "100");
         System.setProperty("h2.useThreadContextClassLoader", "true");
         System.setProperty("h2.allowedClasses",
                         "java.lang.*,java.math.*,java.io.*" +

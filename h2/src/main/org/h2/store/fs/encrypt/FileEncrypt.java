@@ -12,6 +12,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.h2.engine.SysProperties;
 import org.h2.mvstore.DataUtils;
 import org.h2.security.AES;
 import org.h2.security.SHA256;
@@ -48,10 +49,15 @@ public class FileEncrypt extends FileBaseDefault {
     private static final int SALT_LENGTH = 8;
 
     /**
-     * The number of iterations. It is relatively low; a higher value would
-     * slow down opening files on Android too much.
+     * The position of the number of iterations, a 32-bit integer.
      */
-    private static final int HASH_ITERATIONS = 10;
+    private static final int HASH_ITERATIONS_POS = SALT_POS + SALT_LENGTH;
+
+    /**
+     * The number of iterations of files without this number in the header.
+     * Version 2.6.260 and older created such files.
+     */
+    private static final int OLD_HASH_ITERATIONS = 10;
 
     private final FileChannel base;
 
@@ -66,15 +72,34 @@ public class FileEncrypt extends FileBaseDefault {
 
     private byte[] encryptionKey;
 
+    /**
+     * The number of iterations if the file is created.
+     */
+    private final int hashIterations;
+
     private FileEncrypt source;
 
     public FileEncrypt(String name, byte[] encryptionKey, FileChannel base) {
+        this(name, encryptionKey, base, SysProperties.FILE_ENCRYPTION_ITERATIONS);
+    }
+
+    /**
+     * Creates a new instance.
+     *
+     * @param name the file name
+     * @param encryptionKey the password, it is cleared after use
+     * @param base the encrypted file
+     * @param hashIterations the number of PBKDF2 iterations if the file is
+     *            created, existing files have this number in the header
+     */
+    public FileEncrypt(String name, byte[] encryptionKey, FileChannel base, int hashIterations) {
         // don't do any read or write operations here, because they could
         // fail if the file is locked, and we want to give the caller a
         // chance to lock the file first
         this.name = name;
         this.base = base;
         this.encryptionKey = encryptionKey;
+        this.hashIterations = hashIterations;
     }
 
     public FileEncrypt(String name, FileEncrypt source, FileChannel base) {
@@ -83,6 +108,7 @@ public class FileEncrypt extends FileBaseDefault {
         // chance to lock the file first
         this.name = name;
         this.base = base;
+        this.hashIterations = source.hashIterations;
         this.source = source;
         try {
             source.init();
@@ -110,18 +136,27 @@ public class FileEncrypt extends FileBaseDefault {
         long sz = base.size() - HEADER_LENGTH;
         boolean existingFile = sz >= 0;
         if (encryptionKey != null) {
-            byte[] salt;
+            byte[] salt = new byte[SALT_LENGTH];
+            int iterations = hashIterations;
             if (existingFile) {
-                salt = new byte[SALT_LENGTH];
-                readFully(base, SALT_POS, ByteBuffer.wrap(salt));
+                ByteBuffer buff = ByteBuffer.allocate(SALT_LENGTH + Integer.BYTES);
+                readFully(base, SALT_POS, buff);
+                buff.flip();
+                iterations = buff.get(salt).getInt();
+                if (iterations == 0) {
+                    iterations = OLD_HASH_ITERATIONS;
+                } else if (iterations < 0) {
+                    throw new IOException("Unsupported header of encrypted file " + name);
+                }
             } else {
                 byte[] header = Arrays.copyOf(HEADER, BLOCK_SIZE);
                 salt = MathUtils.secureRandomBytes(SALT_LENGTH);
                 System.arraycopy(salt, 0, header, SALT_POS, salt.length);
-                writeFully(base, 0, ByteBuffer.wrap(header));
+                ByteBuffer buff = ByteBuffer.wrap(header).putInt(HASH_ITERATIONS_POS, iterations);
+                writeFully(base, 0, buff);
             }
             AES cipher = new AES();
-            cipher.setKey(SHA256.getPBKDF2(encryptionKey, salt, HASH_ITERATIONS, 16));
+            cipher.setKey(SHA256.getPBKDF2(encryptionKey, salt, iterations, 16));
             encryptionKey = null;
             xts = new XTS(cipher);
         } else {

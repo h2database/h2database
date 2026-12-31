@@ -1483,9 +1483,14 @@ transmitted to the server.
 </p><p>
 When a new database file is created, a new cryptographically secure
 random salt value is generated. The size of the salt is 64 bits.
-The combination of the file password hash and the salt value is hashed 1024 times
-using SHA-256. The reason for the iteration is to make it harder for an attacker to
-calculate hash values for common passwords.
+The file password hash and the salt value are hashed using PBKDF2 with SHA-256 and
+600000 iterations. The reason for the iteration is to make it harder for an attacker to
+calculate hash values for common passwords. The number of iterations is stored in the file.
+Use the system property <code>h2.fileEncryptionIterations</code> to change it for new files.
+</p><p>
+Files created by version 2.6.260 and older use only 10 iterations, and they still do after
+an update. To change this, encrypt the database again with the <code>ChangeFileEncryption</code> tool;
+the password can stay the same. Older versions cannot open files with a different number of iterations.
 </p><p>
 The resulting hash value is used as the key for the block cipher algorithm.
 Then, an initialization vector (IV) key

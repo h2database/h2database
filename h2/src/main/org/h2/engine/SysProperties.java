@@ -159,6 +159,17 @@ public class SysProperties {
             Utils.getProperty("h2.delayWrongPasswordMax", 4000);
 
     /**
+     * System property <code>h2.fileEncryptionIterations</code> (default:
+     * 600000).
+     * The number of PBKDF2 iterations to get the key of a new encrypted file from
+     * the password. A lower value makes opening the file faster, but also makes it
+     * easier to find the password with a copy of the file. The number is stored in
+     * the file, this property does not change existing files.
+     */
+    public static final int FILE_ENCRYPTION_ITERATIONS =
+            Math.max(1, Utils.getProperty("h2.fileEncryptionIterations", 600_000));
+
+    /**
      * System property <code>h2.javaSystemCompiler</code> (default: true).
      * Whether to use the Java system compiler
      * (ToolProvider.getSystemJavaCompiler()) if it is available to compile user

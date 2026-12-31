@@ -19,6 +19,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -30,6 +31,7 @@ import org.h2.mvstore.DataUtils;
 import org.h2.mvstore.cache.FilePathCache;
 import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FileUtils;
+import org.h2.store.fs.encrypt.FileEncrypt;
 import org.h2.store.fs.encrypt.FilePathEncrypt;
 import org.h2.store.fs.rec.FilePathRec;
 import org.h2.test.TestBase;
@@ -73,6 +75,7 @@ public class TestFileSystem extends TestBase {
         testClasspath();
         FilePathDebug.register().setTrace(true);
         FilePathEncrypt.register();
+        testEncryptIterations();
         testSimpleExpandTruncateSize();
         testSplitDatabaseInZip();
         testDatabaseInMemFileSys();
@@ -104,6 +107,47 @@ public class TestFileSystem extends TestBase {
             throw e;
         } finally {
             FileUtils.delete(getBaseDir() + "/fs");
+        }
+    }
+
+    private void testEncryptIterations() throws IOException {
+        String f = getBaseDir() + "/fs/encrypted";
+        FileUtils.createDirectories(FileUtils.getParent(f));
+        ByteBuffer number = ByteBuffer.allocate(Integer.BYTES);
+        for (int iterations : new int[] { 1000, 10 }) {
+            FileUtils.delete(f);
+            try (FileChannel c = new FileEncrypt(f, new byte[] { 1, 2 }, FileUtils.open(f, "rw"), iterations)) {
+                c.write(ByteBuffer.wrap(new byte[] { 3, 4, 5 }));
+            }
+            // the number is stored after "H2encrypt\n" and the salt
+            try (FileChannel c = FileUtils.open(f, "r")) {
+                number.clear();
+                c.read(number, 18);
+                assertEquals(iterations, number.getInt(0));
+            }
+            assertEquals(new byte[] { 3, 4, 5 }, readEncrypted(f));
+        }
+        // version 2.6.260 and older: 10 iterations, but no number in the file
+        writeIterations(f, 0);
+        assertEquals(new byte[] { 3, 4, 5 }, readEncrypted(f));
+        writeIterations(f, 11);
+        assertFalse(Arrays.equals(new byte[] { 3, 4, 5 }, readEncrypted(f)));
+        writeIterations(f, -1);
+        assertThrows(IOException.class, () -> readEncrypted(f));
+        FileUtils.delete(f);
+    }
+
+    private static void writeIterations(String f, int iterations) throws IOException {
+        try (FileChannel c = FileUtils.open(f, "rw")) {
+            c.write(ByteBuffer.allocate(Integer.BYTES).putInt(0, iterations), 18);
+        }
+    }
+
+    private static byte[] readEncrypted(String f) throws IOException {
+        try (FileChannel c = new FileEncrypt(f, new byte[] { 1, 2 }, FileUtils.open(f, "r"))) {
+            ByteBuffer buff = ByteBuffer.allocate(3);
+            c.read(buff, 0);
+            return buff.array();
         }
     }
 

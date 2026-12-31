@@ -26,6 +26,7 @@ Change Log
     <li>Issue #4608: MERGE locks every matched row before testing WHEN MATCHED AND</li>
     <li>Issue #4062: INSERT ... ON DUPLICATE KEY UPDATE fails with NullPointerException or updates wrong rows when a column of the conflicting key is not listed or set to DEFAULT</li>
     <li>PR # 4694: CREATE LINKED TABLE fails for a table with an ARRAY column</li>
+    <li>CSVREAD skips rows of a file with a single column if the value is an unquoted nullString</li>
     <li>MERGE USING ignores source rows when a part of the ON condition without columns is not true</li>
     <li>Issue #4673: Fix regression in outstanding transaction handling on restart to preserve atomicity</li>
     <li>IN, ANY and ALL with a subquery return UNKNOWN when a row or array has a NULL element even if another element decides the comparison</li>

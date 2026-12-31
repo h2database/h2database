@@ -71,6 +71,7 @@ public class TestCsv extends TestDb {
         testColumnNames();
         testSpaceSeparated();
         testNull();
+        testNullInSingleColumn();
         testRandomData();
         testEmptyFieldDelimiter();
         testFieldDelimiter();
@@ -394,6 +395,37 @@ public class TestCsv extends TestDb {
         conn.close();
 
         FileUtils.delete(fileName);
+    }
+
+    private void testNullInSingleColumn() throws Exception {
+        String[][] expected = { { "A" }, { null }, { "B" }, { null } };
+        for (String data : new String[] { "V\nA\nNULL\nB\nNULL", "V\nA\nNULL\nB\nNULL\n",
+                "V\r\nA\r\nNULL\r\nB\r\nNULL\r\n", "V\nA\nNULL\n\n# comment\nB\nNULL\n" }) {
+            Csv csv = new Csv();
+            csv.setNullString("NULL");
+            csv.setLineCommentCharacter('#');
+            try (ResultSet rs = csv.read(new StringReader(data), null)) {
+                assertResultSetOrdered(rs, expected);
+            }
+        }
+        Csv csv = new Csv();
+        csv.setNullString("NULL");
+        try (ResultSet rs = csv.read(new StringReader("V\n\"NULL\"\n"), null)) {
+            assertResultSetOrdered(rs, new String[][] { { "NULL" } });
+        }
+
+        String fileName = getBaseDir() + "/testNullInSingleColumn.csv";
+        try (Connection conn = getConnection("csv"); Statement stat = conn.createStatement()) {
+            stat.execute("CREATE LOCAL TEMPORARY TABLE T(ID INT, V VARCHAR)");
+            stat.execute("INSERT INTO T VALUES (1, 'A'), (2, NULL), (3, 'B'), (4, NULL)");
+            stat.execute("CALL CSVWRITE('" + fileName + "', 'SELECT V FROM T ORDER BY ID', 'nullString=NULL')");
+            try (ResultSet rs = stat.executeQuery(
+                    "SELECT * FROM CSVREAD('" + fileName + "', NULL, 'nullString=NULL')")) {
+                assertResultSetOrdered(rs, expected);
+            }
+        } finally {
+            FileUtils.delete(fileName);
+        }
     }
 
     private void testRandomData() throws SQLException {

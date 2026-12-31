@@ -72,6 +72,7 @@ public class Csv implements SimpleRowSource {
     private int inputBufferEnd;
     private Writer output;
     private boolean endOfLine, endOfFile;
+    private boolean unquotedNull;
 
     /**
      * Creates default instance
@@ -457,6 +458,7 @@ public class Csv implements SimpleRowSource {
 
     private String readValue() throws IOException {
         endOfLine = false;
+        unquotedNull = false;
         inputBufferStart = inputBufferPos;
         while (true) {
             int ch = readChar();
@@ -540,14 +542,10 @@ public class Csv implements SimpleRowSource {
                     s = s.trim();
                 }
                 inputBufferStart = -1;
-                // check un-delimited value for nullString
-                return readNull(s);
+                unquotedNull = s.equals(nullString);
+                return unquotedNull ? null : s;
             }
         }
-    }
-
-    private String readNull(String s) {
-        return s.equals(nullString) ? null : s;
     }
 
     private String unEscape(String s) {
@@ -593,7 +591,7 @@ public class Csv implements SimpleRowSource {
                 String v = readValue();
                 if (v == null) {
                     if (endOfLine) {
-                        if (i == 0) {
+                        if (i == 0 && !unquotedNull) {
                             if (endOfFile) {
                                 return null;
                             }

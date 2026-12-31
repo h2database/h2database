@@ -97,6 +97,10 @@ public class TestJakartaWeb extends TestDb {
         response.setServletOutputStream(out);
         servlet.doGet(request, response);
         assertContains(out.toString(), "location.href = 'login.jsp");
+        String policy = response.getHeader("Content-Security-Policy");
+        assertStartsWith(policy, "script-src 'nonce-");
+        String nonce = policy.substring("script-src 'nonce-".length(), policy.indexOf("';"));
+        assertContains(out.toString(), "<script type=\"text/javascript\" nonce=\"" + nonce + "\">");
 
         // DNS rebinding: loopback client, but a foreign Host header
         request = new TestHttpServletRequest();
@@ -486,6 +490,7 @@ public class TestJakartaWeb extends TestDb {
     static class TestHttpServletResponse implements HttpServletResponse {
 
         ServletOutputStream servletOutputStream;
+        final HashMap<String, String> headers = new HashMap<>();
 
         void setServletOutputStream(ServletOutputStream servletOutputStream) {
             this.servletOutputStream = servletOutputStream;
@@ -582,8 +587,8 @@ public class TestJakartaWeb extends TestDb {
         }
 
         @Override
-        public void addHeader(String arg0, String arg1) {
-            // ignore
+        public void addHeader(String name, String value) {
+            headers.put(name, value);
         }
 
         @Override
@@ -666,7 +671,7 @@ public class TestJakartaWeb extends TestDb {
 
         @Override
         public String getHeader(String name) {
-            return null;
+            return headers.get(name);
         }
 
         @Override

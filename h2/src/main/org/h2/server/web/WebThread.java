@@ -179,12 +179,13 @@ class WebThread extends WebApp implements Runnable {
             if (key != null) {
                 session.put("key", key);
             }
-            String page = new String(bytes, StandardCharsets.UTF_8);
+            String page = getPage(bytes);
             if (SysProperties.CONSOLE_STREAM) {
                 Iterator<String> it = (Iterator<String>) session.map.remove("chunks");
                 if (it != null) {
                     message = "HTTP/1.1 200 OK\r\n";
                     message += "Content-Type: " + mimeType + "\r\n";
+                    message += "Content-Security-Policy: " + getContentSecurityPolicy() + "\r\n";
                     message += "Cache-Control: no-cache\r\n";
                     message += "Transfer-Encoding: chunked\r\n";
                     message += "\r\n";
@@ -214,6 +215,10 @@ class WebThread extends WebApp implements Runnable {
         }
         message = "HTTP/1.1 200 OK\r\n";
         message += "Content-Type: " + mimeType + "\r\n";
+        String policy = getContentSecurityPolicy();
+        if (policy != null) {
+            message += "Content-Security-Policy: " + policy + "\r\n";
+        }
         if (!cache) {
             message += "Cache-Control: no-cache\r\n";
         } else {

@@ -22,6 +22,7 @@ public class WebClient {
     private String sessionId;
     private String acceptLanguage;
     private String contentType;
+    private String contentSecurityPolicy;
 
     /**
      * Open a URL and get the HTML data.
@@ -39,6 +40,7 @@ public class WebClient {
         conn.connect();
         int code = conn.getResponseCode();
         contentType = conn.getContentType();
+        contentSecurityPolicy = conn.getHeaderField("Content-Security-Policy");
         if (code != HttpURLConnection.HTTP_OK) {
             throw new IOException("Result code: " + code);
         }
@@ -90,6 +92,10 @@ public class WebClient {
 
     String getContentType() {
         return contentType;
+    }
+
+    String getContentSecurityPolicy() {
+        return contentSecurityPolicy;
     }
 
     /**

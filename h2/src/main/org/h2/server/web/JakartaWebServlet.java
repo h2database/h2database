@@ -154,11 +154,16 @@ public class JakartaWebServlet extends HttpServlet {
             bytes = ("File not found: " + file).getBytes(StandardCharsets.UTF_8);
         } else {
             if (session != null && file.endsWith(".jsp")) {
-                String page = new String(bytes, StandardCharsets.UTF_8);
+                String page = app.getPage(bytes);
                 page = PageParser.parse(page, session.map);
                 bytes = page.getBytes(StandardCharsets.UTF_8);
             }
             resp.setContentType(mimeType);
+            String policy = app.getContentSecurityPolicy();
+            if (policy != null) {
+                // the web application may have set its own policy
+                resp.addHeader("Content-Security-Policy", policy);
+            }
             if (!cache) {
                 resp.setHeader("Cache-Control", "no-cache");
             } else {

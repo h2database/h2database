@@ -8,7 +8,7 @@ Initial Developer: H2 Group
     <meta http-equiv="Content-Type" content="text/html;charset=utf-8" />
     <title>${text.a.title}</title>
     <link rel="stylesheet" type="text/css" href="stylesheet.css" />
-<script type="text/javascript">
+<script type="text/javascript" nonce="${nonce}">
 location.href = 'login.jsp?jsessionid=${sessionId}';
 </script>
 </head>

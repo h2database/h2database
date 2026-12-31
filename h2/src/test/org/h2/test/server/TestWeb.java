@@ -29,6 +29,8 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Vector;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.servlet.AsyncContext;
 import javax.servlet.DispatcherType;
@@ -93,6 +95,7 @@ public class TestWeb extends TestDb {
         testWebApp();
         testAdminSessionsEscaped();
         testSessionValuesEscaped();
+        testContentSecurityPolicy();
         testIfExists();
         testPropertiesFilePermissions();
 
@@ -137,6 +140,10 @@ public class TestWeb extends TestDb {
         response.setServletOutputStream(out);
         servlet.doGet(request, response);
         assertContains(out.toString(), "location.href = 'login.jsp");
+        String policy = response.getHeader("Content-Security-Policy");
+        assertStartsWith(policy, "script-src 'nonce-");
+        String nonce = policy.substring("script-src 'nonce-".length(), policy.indexOf("';"));
+        assertContains(out.toString(), "<script type=\"text/javascript\" nonce=\"" + nonce + "\">");
 
         // DNS rebinding: loopback client, but a foreign Host header
         request = new TestHttpServletRequest();
@@ -728,7 +735,7 @@ public class TestWeb extends TestDb {
             result = client.get(url, "query.do?sql=select * from test");
             assertContains(result, "8");
             result = client.get(url, "query.do?sql=@EDIT select * from test");
-            assertContains(result, "editRow");
+            assertContains(result, "data-edit=\"edit\"");
 
             result = client.get(url, "query.do?sql=@AUTOCOMMIT TRUE");
             result = client.get(url, "query.do?sql=@AUTOCOMMIT FALSE");
@@ -845,6 +852,68 @@ public class TestWeb extends TestDb {
         } finally {
             server.shutdown();
         }
+    }
+
+    private void testContentSecurityPolicy() throws Exception {
+        String hash = WebServer.encodeAdminPassword("1234567890AB");
+        Server server = new Server();
+        server.setOut(new PrintStream(new ByteArrayOutputStream()));
+        server.runTool("-ifNotExists", "-web", "-webPort", "8182",
+                "-properties", "null", "-webAdminPassword", hash);
+        try {
+            String url = "http://localhost:8182";
+            WebClient client = new WebClient();
+            String result = client.get(url);
+            String nonce = checkContentSecurityPolicy(client, result);
+            client.readSessionId(result);
+            String[] pages = { "login.jsp",
+                    "test.do?driver=abc&url=jdbc:abc:mem&user=sa&password=",
+                    "login.do?driver=org.h2.Driver&url=jdbc:h2:mem:" + getTestName() +
+                            "&user=sa&password=sa&name=_test_",
+                    "header.jsp", "tables.do", "query.jsp", "help.jsp",
+                    "query.do?sql=" + StringUtils.urlEncode("create table test(id int primary key, name varchar);"
+                            + "insert into test values(1, '${nonce}')"),
+                    "query.do?sql=select * from test", "query.do?sql=@edit select * from test",
+                    "query.do?sql=select * from unknown", "query.do?sql=@history", "tables.do", "unknown.do",
+                    "adminLogin.do", "adminLogin.do?password=1234567890AB", "admin.do", "tools.jsp",
+                    "tools.do?tool=Recover&args=-help" };
+            for (String page : pages) {
+                result = client.get(url, page.replace(" ", "%20"));
+                String newNonce = checkContentSecurityPolicy(client, result);
+                assertFalse(page, nonce.equals(newNonce));
+                nonce = newNonce;
+            }
+            // data shown in the page can't use the nonce
+            result = client.get(url, "query.do?sql=select%20*%20from%20test");
+            assertContains(result, "&#36;{nonce}");
+            client.get(url, "table.js");
+            assertNull(client.getContentSecurityPolicy());
+        } finally {
+            server.shutdown();
+        }
+    }
+
+    /**
+     * Check that the scripts of the page can run with the policy sent with the
+     * page.
+     *
+     * @param client the client that has read the page
+     * @param page the page
+     * @return the nonce of the page
+     */
+    private String checkContentSecurityPolicy(WebClient client, String page) {
+        Matcher m = Pattern.compile("script-src 'nonce-([0-9a-f]{32})'; object-src 'none'; base-uri 'none'")
+                .matcher(client.getContentSecurityPolicy());
+        assertTrue(m.matches());
+        String nonce = m.group(1);
+        m = Pattern.compile("<script[^>]*>").matcher(page);
+        while (m.find()) {
+            assertContains(m.group(), "nonce=\"" + nonce + "\"");
+        }
+        // the policy doesn't allow inline event handlers and javascript: links
+        m = Pattern.compile("<[^>]*[\\s\"']on[a-z]+\\s*=\\s*[\"'][^>]*>|=\\s*[\"']javascript:").matcher(page);
+        assertFalse(m.find());
+        return nonce;
     }
 
     private void testSpecialAutoComplete() throws Exception {
@@ -1368,6 +1437,7 @@ public class TestWeb extends TestDb {
     static class TestHttpServletResponse implements HttpServletResponse {
 
         ServletOutputStream servletOutputStream;
+        final HashMap<String, String> headers = new HashMap<>();
 
         void setServletOutputStream(ServletOutputStream servletOutputStream) {
             this.servletOutputStream = servletOutputStream;
@@ -1464,8 +1534,8 @@ public class TestWeb extends TestDb {
         }
 
         @Override
-        public void addHeader(String arg0, String arg1) {
-            // ignore
+        public void addHeader(String name, String value) {
+            headers.put(name, value);
         }
 
         @Override
@@ -1548,7 +1618,7 @@ public class TestWeb extends TestDb {
 
         @Override
         public String getHeader(String name) {
-            return null;
+            return headers.get(name);
         }
 
         @Override

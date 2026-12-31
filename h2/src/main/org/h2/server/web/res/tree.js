@@ -53,16 +53,17 @@ function loadIcons() {
     icons[1].src = "tree_plus.gif";
 }
 
-function Node(level, type, icon, text, link) {
+function Node(level, type, icon, text, insert, isTable) {
     this.level = level;
     this.type = type;
     this.icon = icon;
     this.text = text;
-    this.link = link;
+    this.insert = insert;
+    this.isTable = isTable;
 }
 
-function setNode(id, level, type, icon, text, link) {
-    nodeList[id] = new Node(level, type, icon, text, link);
+function setNode(id, level, type, icon, text, insert, isTable) {
+    nodeList[id] = new Node(level, type, icon, text, insert, isTable);
 }
 
 function writeDiv(i, level, dist) {
@@ -88,21 +89,32 @@ function writeTree() {
         }
         if (node.type==1) {
             if (i < nodeList.length-1 && nodeList[i+1].level > node.level) {
-                document.write("<img onclick=\"hit("+i+");\" id=\"join"+i+"\" src=\"tree_plus.gif\"/>");
+                document.write("<img data-hit=\""+i+"\" id=\"join"+i+"\" src=\"tree_plus.gif\"/>");
             } else {
                 document.write("<img src=\"tree_empty.gif\"/>");
             }
         }
         document.write("<img src=\"tree_"+node.icon+".gif\"/>&nbsp;");
-        if (node.link==null) {
+        if (node.insert==null) {
             document.write(node.text);
         } else {
-            document.write("<a id='"+node.text+"' href=\""+node.link+"\" >"+node.text+"</a>");
+            document.write("<a id='"+node.text+"' href=\"#\" data-insert=\""+i+"\">"+node.text+"</a>");
         }
         document.write("<br />");
     }
     writeDiv(0, 0, -last.type);
 }
+
+document.onclick = function(event) {
+    var element = event.target;
+    if (element.hasAttribute("data-hit")) {
+        hit(element.getAttribute("data-hit"));
+    } else if (element.hasAttribute("data-insert")) {
+        var node = nodeList[element.getAttribute("data-insert")];
+        ins(node.insert, node.isTable);
+        return false;
+    }
+};
 
 function hit(i) {
     var theDiv = document.getElementById("div"+i);

@@ -87,6 +87,7 @@ public class TestWeb extends TestDb {
         testStartWebServerWithConnection();
         testServer();
         testHostHeader();
+        testErrorResponseType();
         testRequestFraming();
         testManyParameters();
         testWebApp();
@@ -323,6 +324,42 @@ public class TestWeb extends TestDb {
         } finally {
             server.stop();
         }
+    }
+
+    private void testErrorResponseType() throws Exception {
+        Server server = Server.createWebServer("-webPort", "8182", "-properties", "null");
+        server.start();
+        try {
+            // the body repeats the requested file
+            ArrayList<String> head = getResponseHead(
+                    "GET /<script>alert(1)</script> HTTP/1.1\r\nHost: localhost:8182\r\n\r\n");
+            assertEquals("HTTP/1.1 404 Not Found", head.get(0));
+            assertTrue(head.contains("Content-Type: text/plain; charset=utf-8"));
+            assertTrue(head.contains("X-Content-Type-Options: nosniff"));
+            // the body of a refused Host header repeats that header
+            head = getResponseHead("GET /index.html HTTP/1.1\r\nHost: attacker.example:8182\r\n\r\n");
+            assertEquals("HTTP/1.1 404 Not Found", head.get(0));
+            assertTrue(head.contains("Content-Type: text/plain; charset=utf-8"));
+            assertTrue(head.contains("X-Content-Type-Options: nosniff"));
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static ArrayList<String> getResponseHead(String request) throws IOException {
+        ArrayList<String> lines = new ArrayList<>();
+        try (Socket socket = new Socket("localhost", 8182)) {
+            socket.setSoTimeout(30_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(request.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+            for (String line; (line = reader.readLine()) != null && !line.isEmpty();) {
+                lines.add(line);
+            }
+        }
+        return lines;
     }
 
     private void testRequestFraming() throws Exception {

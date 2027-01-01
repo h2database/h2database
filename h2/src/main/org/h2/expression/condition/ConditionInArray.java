@@ -75,6 +75,23 @@ public class ConditionInArray extends Condition {
     }
 
     @Override
+    public int getSubexpressionCount() {
+        return 2;
+    }
+
+    @Override
+    public Expression getSubexpression(int index) {
+        switch (index) {
+        case 0:
+            return left;
+        case 1:
+            return right;
+        default:
+            throw new IndexOutOfBoundsException();
+        }
+    }
+
+    @Override
     public Value getValue(SessionLocal session) {
         return getValue(session, left.getValue(session));
     }

@@ -94,6 +94,13 @@ public class Select extends Query {
      */
     private final Select parentSelect;
 
+    private ArrayList<ExpressionColumn> constantCandidates;
+
+    /**
+     * Table filters of explicit joins, they cannot be outer joined with (+).
+     */
+    private ArrayList<TableFilter> ansiJoinedFilters;
+
     /**
      * WHERE condition.
      */
@@ -190,6 +197,73 @@ public class Select extends Query {
         if (isTop) {
             topFilters.add(filter);
         }
+    }
+
+    /**
+     * Add a name in a predicate with the Oracle outer join operator which has
+     * to be a constant, and not a column of an outer query.
+     *
+     * @param column the name
+     */
+    public void addConstantCandidate(ExpressionColumn column) {
+        if (constantCandidates == null) {
+            constantCandidates = Utils.newSmallArrayList();
+        }
+        constantCandidates.add(column);
+    }
+
+    /**
+     * Returns the top level table filters in the order of the FROM clause.
+     *
+     * @return the top level table filters
+     */
+    public ArrayList<TableFilter> getTopTableFilterList() {
+        return topFilters;
+    }
+
+    /**
+     * Remove a table filter from the top level ones after it was joined to
+     * another one.
+     *
+     * @param filter the table filter
+     */
+    public void removeTopFilter(TableFilter filter) {
+        topFilters.remove(filter);
+    }
+
+    /**
+     * Remember a table filter which is a part of an explicit join.
+     *
+     * @param filter the table filter
+     */
+    public void addAnsiJoinedFilter(TableFilter filter) {
+        if (ansiJoinedFilters == null) {
+            ansiJoinedFilters = Utils.newSmallArrayList();
+        }
+        ansiJoinedFilters.add(filter);
+    }
+
+    /**
+     * Whether a table filter is a part of an explicit join.
+     *
+     * @param filter the table filter
+     * @return whether it is
+     */
+    public boolean isAnsiJoinedFilter(TableFilter filter) {
+        return ansiJoinedFilters != null && ansiJoinedFilters.contains(filter);
+    }
+
+    /**
+     * Replace a top level nested inner join with its members.
+     *
+     * @param nestedJoin the table filter of the nested join
+     * @param members the table filters of its members
+     */
+    public void replaceNestedJoin(TableFilter nestedJoin, ArrayList<TableFilter> members) {
+        filters.remove(nestedJoin);
+        int index = topFilters.indexOf(nestedJoin);
+        topFilters.remove(index);
+        topFilters.addAll(index, members);
     }
 
     private static boolean hasExposedAlias(TableFilter filter) {
@@ -1305,6 +1379,14 @@ public class Select extends Query {
 
     @Override
     public void preparePlan() {
+        if (constantCandidates != null) {
+            // names of constants which were mapped to columns of an outer query
+            for (ExpressionColumn c : constantCandidates) {
+                if (c.isMapped()) {
+                    throw DbException.getUnsupportedException("(+) in a predicate with a correlation column");
+                }
+            }
+        }
         if (condition != null) {
             for (TableFilter f : filters) {
                 // outer joins: must not add index conditions such as

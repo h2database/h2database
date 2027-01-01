@@ -1058,7 +1058,12 @@ This affects comparison using <code>=, LIKE, REGEXP</code>.
 To use the Oracle mode, use the database URL <code>jdbc:h2:~/test;MODE=Oracle;DEFAULT_NULL_ORDERING=HIGH</code>
 or the SQL statement <code>SET MODE Oracle</code>.
 </p>
-<ul><li>For aliased columns, <code>ResultSetMetaData.getColumnName()</code>
+<ul><li>The outer join operator <code>(+)</code> is supported in the <code>WHERE</code> clause of queries,
+    for example <code>WHERE d.id = e.dept_id(+)</code>. It cannot be combined with ANSI outer joins,
+    applied to a table of an explicit <code>JOIN</code>, or
+    used in an operand of <code>OR</code> or in a predicate with a subquery or a column of an outer query, and two tables cannot be outer joined to each other. It is not supported in <code>UPDATE</code> and <code>DELETE</code>.
+    The optimizer does not reorder the tables joined with this operator.
+</li><li>For aliased columns, <code>ResultSetMetaData.getColumnName()</code>
     returns the alias name and <code>getTableName()</code> returns
     <code>null</code>.
 </li><li>When using unique indexes, multiple rows with <code>NULL</code>

@@ -16,7 +16,7 @@ import org.h2.util.StringUtils;
 /**
  * Base class for predicates with a subquery.
  */
-abstract class PredicateWithSubquery extends Condition {
+public abstract class PredicateWithSubquery extends Condition {
 
     /**
      * The subquery.

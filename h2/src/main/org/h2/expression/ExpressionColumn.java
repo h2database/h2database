@@ -194,6 +194,15 @@ public final class ExpressionColumn extends Expression {
     }
 
     /**
+     * Whether this column is bound to a column of a table or of a select list.
+     *
+     * @return whether the column is mapped
+     */
+    public boolean isMapped() {
+        return columnResolver != null;
+    }
+
+    /**
      * Check whether this expression was resolved as a common column of a
      * NATURAL JOIN or JOIN ... USING.
      *
@@ -313,6 +322,30 @@ public final class ExpressionColumn extends Expression {
         return columnResolver.optimize(this, column);
     }
 
+    /**
+     * Check whether this name, if it is not a column of any table, is a
+     * constant.
+     *
+     * @param session the session
+     * @return whether it is a constant
+     */
+    public boolean isConstant(SessionLocal session) {
+        Schema schema = session.getDatabase().findSchema(
+                tableAlias == null ? session.getCurrentSchemaName() : tableAlias);
+        return schema != null && schema.findConstant(columnName) != null;
+    }
+
+    /**
+     * Check whether this name, if it is not a column of any table, is a
+     * compatibility datetime function such as SYSDATE.
+     *
+     * @return whether it is a compatibility datetime function
+     */
+    public boolean isCompatibilityFunction() {
+        return tableAlias == null && !quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
+                StringUtils.toUpperEnglish(columnName), -1) != null;
+    }
+
     private Expression optimizeOther() {
         if (tableAlias == null && !quotedName) {
             Expression e = ModeFunction.getCompatibilityDateTimeValueFunction(database,
@@ -403,6 +436,15 @@ public final class ExpressionColumn extends Expression {
 
     public Column getColumn() {
         return column;
+    }
+
+    /**
+     * Returns the schema name as written in the query.
+     *
+     * @return the schema name, or {@code null}
+     */
+    public String getOriginalSchemaName() {
+        return schemaName;
     }
 
     public String getOriginalColumnName() {

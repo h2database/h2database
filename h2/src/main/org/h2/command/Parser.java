@@ -430,6 +430,12 @@ public final class Parser extends ParserBase {
     private boolean parsingDefinition;
     private Prepared currentPrepared;
     private Select currentSelect;
+
+    /**
+     * Columns marked with the Oracle outer join operator, or {@code null} if
+     * the operator is not allowed at the current position.
+     */
+    private ArrayList<ExpressionColumn> outerJoinColumns;
     private String schemaName;
     /**
      * The synonym the table returned by the last call of
@@ -586,6 +592,7 @@ public final class Parser extends ParserBase {
         }
         currentSelect = null;
         currentPrepared = null;
+        outerJoinColumns = null;
         createView = null;
         parsingDefinition = false;
         recompileAlways = false;
@@ -2879,6 +2886,9 @@ public final class Parser extends ParserBase {
         do {
             TableFilter top = readTableReference();
             command.addTableFilter(top, true);
+            if (database.getMode().oracleOuterJoinOperator && (top.getJoin() != null || top.getNestedJoin() != null)) {
+                top.visit(command::addAnsiJoinedFilter);
+            }
             boolean isOuter = false;
             for (;;) {
                 TableFilter n = top.getNestedJoin();
@@ -2978,6 +2988,8 @@ public final class Parser extends ParserBase {
         BitSet outerUsedParameters = openParametersScope();
         currentSelect = command;
         currentPrepared = command;
+        ArrayList<ExpressionColumn> oldOuterJoinColumns = outerJoinColumns;
+        outerJoinColumns = null;
         parseSelectExpressions(command);
         if (!readIf(FROM)) {
             // select without FROM
@@ -2988,7 +3000,7 @@ public final class Parser extends ParserBase {
             parseSelectFromPart(command);
         }
         if (readIf(WHERE)) {
-            command.addCondition(readConditionWithoutWindowFunctions(command));
+            readWhere(command);
         }
         // the group by is read for the outer select (or not a select)
         // so that columns that are not grouped can be used
@@ -3051,8 +3063,30 @@ public final class Parser extends ParserBase {
         command.setParameterList(closeParametersScope(outerUsedParameters));
         currentSelect = oldSelect;
         currentPrepared = oldPrepared;
+        outerJoinColumns = oldOuterJoinColumns;
         setSQL(command, start);
         return command;
+    }
+
+    private void readWhere(Select command) {
+        if (database.getMode().oracleOuterJoinOperator) {
+            outerJoinColumns = new ArrayList<>();
+        }
+        Expression condition = readConditionWithoutWindowFunctions(command);
+        if (outerJoinColumns != null && !outerJoinColumns.isEmpty()) {
+            condition = OracleOuterJoins.apply(command, new ArrayList<>(command.getTopTableFilterList()), condition,
+                    outerJoinColumns);
+        }
+        outerJoinColumns = null;
+        if (condition != null) {
+            command.addCondition(condition);
+        }
+    }
+
+    private boolean isOuterJoinOperator() {
+        return outerJoinColumns != null && currentTokenType == OPEN_PAREN
+                && tokens.get(tokenIndex + 1).tokenType() == PLUS_SIGN
+                && tokens.get(tokenIndex + 2).tokenType() == CLOSE_PAREN;
     }
 
     /**
@@ -4894,7 +4928,7 @@ public final class Parser extends ParserBase {
         boolean nonKeyword = nonKeywords != null && nonKeywords.get(currentTokenType);
         String name = currentToken;
         read();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             return readCompatibilityFunction(upperName(name));
         } else if (nonKeyword) {
             return readIf(DOT) ? readTermObjectDot(name) : new ExpressionColumn(database, null, null, name);
@@ -4994,7 +5028,7 @@ public final class Parser extends ParserBase {
             return expr;
         }
         String name = readIdentifier();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             return readFunction(database.getSchema(objectName), name);
         } else if (readIf(DOT)) {
             String schema = objectName;
@@ -5004,7 +5038,7 @@ public final class Parser extends ParserBase {
                 return expr;
             }
             name = readIdentifier();
-            if (readIf(OPEN_PAREN)) {
+            if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
                 checkDatabaseName(schema);
                 return readFunction(database.getSchema(objectName), name);
             } else if (readIf(DOT)) {
@@ -5030,6 +5064,12 @@ public final class Parser extends ParserBase {
 
     private Expression readTerm() {
         Expression r = currentTokenType == IDENTIFIER ? readTermWithIdentifier() : readTermWithoutIdentifier();
+        if (r instanceof ExpressionColumn && isOuterJoinOperator()) {
+            read();
+            read();
+            read();
+            outerJoinColumns.add((ExpressionColumn) r);
+        }
         for (;;) {
             if (readIf(OPEN_BRACKET)) {
                 r = new ArrayElementReference(r, readExpression());
@@ -5342,7 +5382,7 @@ public final class Parser extends ParserBase {
         String name = currentToken;
         boolean quoted = token.isQuoted();
         read();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             r = readFunction(null, name);
         } else if (readIf(DOT)) {
             r = readTermObjectDot(name);
@@ -5379,7 +5419,7 @@ public final class Parser extends ParserBase {
         boolean nonKeyword = nonKeywords != null && nonKeywords.get(currentTokenType);
         String name = currentToken;
         read();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             return null;
         } else if (nonKeyword) {
             return readIf(DOT) ? readTermObjectDot(name) : new ExpressionColumn(database, null, null, name);

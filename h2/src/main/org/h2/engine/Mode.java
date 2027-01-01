@@ -151,6 +151,11 @@ public class Mode {
     public boolean treatEmptyStringsAsNull;
 
     /**
+     * Support the Oracle outer join operator {@code (+)} in WHERE clauses.
+     */
+    public boolean oracleOuterJoinOperator;
+
+    /**
      * If {@code true} GREATEST and LEAST ignore nulls
      */
     public boolean greatestLeastIgnoreNulls;
@@ -675,6 +680,7 @@ public class Mode {
         mode.convertOnlyToSmallerScale = true;
         mode.nullsDistinct = NullsDistinct.ALL_DISTINCT;
         mode.treatEmptyStringsAsNull = true;
+        mode.oracleOuterJoinOperator = true;
         mode.regexpReplaceBackslashReferences = true;
         mode.supportPoundSymbolForColumnNames = true;
         // Oracle accepts keys of the form <namespace>.*. See

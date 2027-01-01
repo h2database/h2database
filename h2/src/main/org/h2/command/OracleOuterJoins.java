@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
+import org.h2.engine.SessionLocal;
 import org.h2.expression.ArrayConstructorByQuery;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
@@ -30,6 +31,8 @@ import org.h2.table.TableFilter;
 final class OracleOuterJoins {
 
     private final ArrayList<TableFilter> filters;
+
+    private SessionLocal session;
 
     /** The columns marked with {@code (+)}. */
     private final IdentityHashMap<ExpressionColumn, Boolean> marked = new IdentityHashMap<>();
@@ -77,6 +80,7 @@ final class OracleOuterJoins {
     }
 
     private Expression apply(Select select, Expression condition) {
+        session = select.getSession();
         for (TableFilter f : filters) {
             if (f.getJoin() != null || f.getNestedJoin() != null) {
                 throw unsupported("(+) combined with ANSI joins");
@@ -87,6 +91,8 @@ final class OracleOuterJoins {
         ArrayList<Expression> remaining = new ArrayList<>();
         // predicates with (+) which do not reference any other table
         LinkedHashMap<Expression, TableFilter> local = new LinkedHashMap<>();
+        // tables referenced together by predicates without (+)
+        ArrayList<LinkedHashSet<TableFilter>> unmarked = new ArrayList<>();
         for (Expression e : conjuncts) {
             LinkedHashSet<TableFilter> inner = new LinkedHashSet<>();
             LinkedHashSet<TableFilter> others = new LinkedHashSet<>();
@@ -95,6 +101,9 @@ final class OracleOuterJoins {
             constants.clear();
             collect(e, inner, others);
             if (inner.isEmpty()) {
+                if (others.size() > 1) {
+                    unmarked.add(others);
+                }
                 remaining.add(e);
                 continue;
             }
@@ -124,6 +133,7 @@ final class OracleOuterJoins {
         if (found.size() != marked.size()) {
             throw unsupported("(+) in this position");
         }
+        useInnerJoins(unmarked, remaining);
         local.forEach((e, table) -> {
             if (joinConditions.containsKey(table)) {
                 joinConditions.get(table).add(e);
@@ -134,6 +144,21 @@ final class OracleOuterJoins {
         });
         join(select);
         return and(remaining);
+    }
+
+    /**
+     * Like Oracle, use an inner join for a table if (+) is missing in some of
+     * the predicates which join it with a table.
+     */
+    private void useInnerJoins(ArrayList<LinkedHashSet<TableFilter>> unmarked, ArrayList<Expression> remaining) {
+        for (TableFilter table : filters) {
+            LinkedHashSet<TableFilter> others = dependencies.get(table);
+            if (others != null && unmarked.stream()
+                    .anyMatch(u -> u.contains(table) && others.stream().anyMatch(u::contains))) {
+                dependencies.remove(table);
+                remaining.addAll(joinConditions.remove(table));
+            }
+        }
     }
 
     /**
@@ -175,9 +200,10 @@ final class OracleOuterJoins {
                 inner.add(filter);
             } else if (filter != null) {
                 others.add(filter);
-            } else if (column.isConstant(filters.get(0).getSession())) {
+            } else if (column.isConstant(session) || column.isCompatibilityFunction()) {
+                // may still be bound to a column of an outer query
                 constants.add(column);
-            } else if (!column.isCompatibilityFunction()) {
+            } else {
                 correlated = true;
             }
             return;

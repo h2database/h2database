@@ -1060,7 +1060,7 @@ or the SQL statement <code>SET MODE Oracle</code>.
 </p>
 <ul><li>The outer join operator <code>(+)</code> is supported in the <code>WHERE</code> clause of queries,
     for example <code>WHERE d.id = e.dept_id(+)</code>. It cannot be combined with ANSI outer joins or
-    used in an operand of <code>OR</code> or in a predicate with a subquery. It is not supported in <code>UPDATE</code> and <code>DELETE</code>.
+    used in an operand of <code>OR</code> or in a predicate with a subquery or a column of an outer query, and two tables cannot be outer joined to each other. It is not supported in <code>UPDATE</code> and <code>DELETE</code>.
 </li><li>For aliased columns, <code>ResultSetMetaData.getColumnName()</code>
     returns the alias name and <code>getTableName()</code> returns
     <code>null</code>.

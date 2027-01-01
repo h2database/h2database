@@ -335,6 +335,68 @@ SELECT A.ID FROM A, B WHERE B.ID(+) IN (SELECT ID FROM A);
 DROP TABLE A, B;
 > ok
 
+CREATE TABLE A(ID INT, K VARCHAR);
+> ok
+
+CREATE TABLE B(ID INT, ID2 INT, K VARCHAR);
+> ok
+
+CREATE TABLE C(ID INT);
+> ok
+
+INSERT INTO A VALUES (1, 'X'), (2, 'Y');
+> update count: 2
+
+INSERT INTO B VALUES (1, 10, 'X');
+> update count: 1
+
+INSERT INTO C VALUES 10;
+> update count: 1
+
+-- (+) is missing in one of the join predicates, so this is an inner join
+SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND A.K = NVL(B.K, A.K);
+>> 1
+
+-- joined with two tables
+SELECT A.ID, B.ID FROM A, B, C WHERE B.ID(+) = A.ID AND B.ID2(+) = C.ID ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+CREATE SCHEMA S;
+> ok
+
+CREATE CONSTANT S.ONE VALUE 1;
+> ok
+
+SELECT A.ID, B.ID FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = S.ONE ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+-- a column of an outer query named like a datetime function
+CREATE TABLE O("SYSDATE" INT);
+> ok
+
+INSERT INTO O VALUES 1;
+> update count: 1
+
+SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = SYSDATE) FROM O;
+> exception FEATURE_NOT_SUPPORTED_1
+
+SELECT 1 WHERE X = Y(+);
+> exception COLUMN_NOT_FOUND_1
+
+DROP SCHEMA S CASCADE;
+> ok
+
+DROP TABLE A, B, C, O;
+> ok
+
 -- columns named as non-keywords
 SET NON_KEYWORDS YEAR, KEY;
 > ok

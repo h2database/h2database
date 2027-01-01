@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
@@ -188,7 +189,9 @@ final class OracleOuterJoins {
 
     private ArrayList<LinkedHashSet<TableFilter>> operandTables(Expression comparison) {
         ArrayList<LinkedHashSet<TableFilter>> operands = new ArrayList<>();
-        for (int i = 0, l = comparison.getSubexpressionCount(); i < l; i++) {
+        // the escape character of LIKE is not a compared value
+        int l = comparison instanceof CompareLike ? 2 : comparison.getSubexpressionCount();
+        for (int i = 0; i < l; i++) {
             LinkedHashSet<TableFilter> tables = new LinkedHashSet<>();
             collect(comparison.getSubexpression(i), new LinkedHashSet<>(), tables);
             operands.add(tables);
@@ -196,18 +199,17 @@ final class OracleOuterJoins {
         return operands;
     }
 
+    /**
+     * Whether the tested value references one of the tables and every value it
+     * is compared with references the other one. Values of an IN list or bounds
+     * of BETWEEN are not compared with each other.
+     */
     private static boolean compares(ArrayList<LinkedHashSet<TableFilter>> operands, TableFilter table,
             LinkedHashSet<TableFilter> others) {
-        for (int i = 0; i < operands.size(); i++) {
-            if (operands.get(i).contains(table)) {
-                for (int j = 0; j < operands.size(); j++) {
-                    if (i != j && others.stream().anyMatch(operands.get(j)::contains)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        LinkedHashSet<TableFilter> tested = operands.get(0);
+        List<LinkedHashSet<TableFilter>> values = operands.subList(1, operands.size());
+        return tested.contains(table) && values.stream().allMatch(v -> others.stream().anyMatch(v::contains))
+                || others.stream().anyMatch(tested::contains) && values.stream().allMatch(v -> v.contains(table));
     }
 
     /**
@@ -314,7 +316,6 @@ final class OracleOuterJoins {
         ArrayList<TableFilter> pending = new ArrayList<>(filters);
         pending.removeIf(f -> !groups.containsKey(f));
         ArrayList<TableFilter> placed = new ArrayList<>();
-        HashMap<LinkedHashSet<TableFilter>, TableFilter> roots = new HashMap<>();
         IdentityHashMap<TableFilter, TableFilter> rootOf = new IdentityHashMap<>();
         while (!pending.isEmpty()) {
             TableFilter next = null;
@@ -334,7 +335,7 @@ final class OracleOuterJoins {
                 }
             }
             if (next == null) {
-                throw unsupported("Two tables cannot be outer joined to each other");
+                throw unsupported("Tables cannot be outer joined to each other in a cycle");
             }
             pending.remove(next);
             placed.add(next);

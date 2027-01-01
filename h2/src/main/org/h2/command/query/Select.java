@@ -1355,7 +1355,7 @@ public class Select extends Query {
         if (constantCandidates != null) {
             // names of constants which were mapped to columns of an outer query
             for (ExpressionColumn c : constantCandidates) {
-                if (c.getTableFilter() != null) {
+                if (c.isMapped()) {
                     throw DbException.getUnsupportedException("(+) in a predicate with a correlation column");
                 }
             }

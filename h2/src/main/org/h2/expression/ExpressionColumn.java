@@ -194,6 +194,15 @@ public final class ExpressionColumn extends Expression {
     }
 
     /**
+     * Whether this column is bound to a column of a table or of a select list.
+     *
+     * @return whether the column is mapped
+     */
+    public boolean isMapped() {
+        return columnResolver != null;
+    }
+
+    /**
      * Check whether this expression was resolved as a common column of a
      * NATURAL JOIN or JOIN ... USING.
      *

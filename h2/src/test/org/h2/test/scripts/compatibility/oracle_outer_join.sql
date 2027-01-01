@@ -280,8 +280,12 @@ SELECT A.ID, B.ID FROM A, B WHERE A.ID = DECODE(B.ID(+), NULL, 0, 1) ORDER BY A.
 CREATE SYNONYM S FOR B;
 > ok
 
-SELECT COUNT(*) FROM A, B, S WHERE A.ID = B.ID(+);
->> 2
+SELECT A.ID, B.ID FROM A, B, S WHERE A.ID = B.ID(+) ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
 
 DROP SYNONYM S;
 > ok
@@ -300,15 +304,15 @@ DROP TABLE O;
 > ok
 
 -- a constant in a nested query
-SELECT * FROM (SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) <= ID2) ORDER BY ID;
-> ID
-> --
-> 1
-> 2
+SELECT * FROM (SELECT A.ID, B.ID BID FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) < ID2) ORDER BY ID;
+> ID BID
+> -- ----
+> 1  null
+> 2  null
 > rows (ordered): 2
 
-SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) <= ID2) FROM DUAL;
->> 2
+SELECT (SELECT COUNT(B.ID) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) < ID2) FROM DUAL;
+>> 0
 
 DROP CONSTANT ID2;
 > ok
@@ -365,6 +369,21 @@ SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND COALESCE(B.ID, A.ID) IS NOT NULL 
 > 2
 > rows (ordered): 2
 
+-- items of an IN list are not compared with each other
+SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND 1 IN (A.ID, NVL(B.ID, 1)) ORDER BY A.ID;
+> ID
+> --
+> 1
+> 2
+> rows (ordered): 2
+
+SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND A.ID IN (B.ID, 2) ORDER BY A.ID;
+> ID
+> --
+> 1
+> 2
+> rows (ordered): 2
+
 -- references in a quantified comparison
 SELECT A.ID, B.ID FROM A, B, C WHERE B.ID(+) = CASE WHEN A.ID = ANY(C.ID - 9) THEN A.ID ELSE 0 END ORDER BY A.ID;
 > ID ID
@@ -380,16 +399,42 @@ SELECT A.ID, B.ID FROM A, B WHERE B.ID(+) = ANY(ARRAY[A.ID]) ORDER BY A.ID;
 > 2  null
 > rows (ordered): 2
 
--- parenthesized inner joins
-SELECT A.ID, B.ID FROM A JOIN (C JOIN C D ON C.ID = D.ID) ON A.ID < C.ID, B WHERE A.ID = B.ID(+) ORDER BY A.ID;
-> ID ID
-> -- ----
-> 1  1
-> 2  null
-> rows (ordered): 2
+-- parenthesized inner joins, their ON conditions are preserved
+INSERT INTO C VALUES 20;
+> update count: 1
+
+SELECT A.ID, C.ID, B.ID FROM A JOIN (C JOIN B D ON C.ID = D.ID2) ON A.ID < C.ID - 8, B WHERE A.ID = B.ID(+);
+> ID ID ID
+> -- -- --
+> 1  10 1
+> rows: 1
+
+-- the alias of a parenthesized join is preserved
+SELECT A.ID, X.* FROM A JOIN (C JOIN B D ON C.ID = D.ID2) X ON A.ID = 1, B WHERE A.ID = B.ID(+);
+> ID ID ID ID2 K
+> -- -- -- --- -
+> 1  10 1  10  X
+> rows: 1
+
+DELETE FROM C WHERE ID = 20;
+> update count: 1
 
 SELECT A.ID FROM A JOIN (C LEFT JOIN C D ON C.ID = D.ID) ON A.ID < C.ID, B WHERE A.ID = B.ID(+);
 > exception FEATURE_NOT_SUPPORTED_1
+
+-- joined with two tables, both predicates restrict the rows
+INSERT INTO B VALUES (2, 99, 'Y'), (1, 98, 'Z');
+> update count: 2
+
+SELECT A.ID, B.ID2 FROM A, B, C WHERE B.ID(+) = A.ID AND B.ID2(+) = C.ID ORDER BY A.ID;
+> ID ID2
+> -- ----
+> 1  10
+> 2  null
+> rows (ordered): 2
+
+DELETE FROM B WHERE ID2 > 10;
+> update count: 2
 
 -- joined with two tables
 SELECT A.ID, B.ID FROM A, B, C WHERE B.ID(+) = A.ID AND B.ID2(+) = C.ID ORDER BY A.ID;
@@ -420,6 +465,10 @@ INSERT INTO O VALUES 1;
 > update count: 1
 
 SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = SYSDATE) FROM O;
+> exception FEATURE_NOT_SUPPORTED_1
+
+SELECT 1 AS "SYSDATE" FROM DUAL GROUP BY 1
+    HAVING (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = SYSDATE) > 0;
 > exception FEATURE_NOT_SUPPORTED_1
 
 SELECT 1 WHERE X = Y(+);

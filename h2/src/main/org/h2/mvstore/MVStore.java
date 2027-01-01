@@ -1513,13 +1513,29 @@ public final class MVStore implements AutoCloseable {
                 // if unsaved memory creation rate is too high,
                 // some back pressure need to be applied
                 // to slow things down and avoid OOME
-                if (requireStore() && !map.isSingleWriter()) {
+                // (never in a blocking manner when a map operation is registered
+                // on the current thread, because a store operation in progress
+                // holds storeLock and waits for registered map operations to be
+                // completed, therefore blocking on storeLock here would deadlock)
+                if (requireStore() && !map.isSingleWriter() && !isMapOperationRegistered()) {
                     commit(MVStore::requireStore);
                 } else {
                     tryCommit(MVStore::needStore);
                 }
             }
         }
+    }
+
+    /**
+     * Check whether a map operation is currently registered on the calling thread,
+     * which means it has to avoid blocking on storeLock, because such blocking may
+     * deadlock with a store operation in progress, which holds the lock and waits
+     * for completion of registered map operations.
+     *
+     * @return true if a map operation is registered on the current thread
+     */
+    private static boolean isMapOperationRegistered() {
+        return nestedMapOperations.get() > 0;
     }
 
     private boolean requireStore() {

@@ -313,6 +313,21 @@ public final class ExpressionColumn extends Expression {
         return columnResolver.optimize(this, column);
     }
 
+    /**
+     * Check whether this name, if it is not a column of any table, is a
+     * constant or a compatibility datetime function such as SYSDATE.
+     *
+     * @param session the session
+     * @return whether it is a constant or a compatibility datetime function
+     */
+    public boolean isConstantOrCompatibilityFunction(SessionLocal session) {
+        Schema schema = session.getDatabase().findSchema(
+                tableAlias == null ? session.getCurrentSchemaName() : tableAlias);
+        return schema != null && schema.findConstant(columnName) != null
+                || tableAlias == null && !quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
+                        StringUtils.toUpperEnglish(columnName), -1) != null;
+    }
+
     private Expression optimizeOther() {
         if (tableAlias == null && !quotedName) {
             Expression e = ModeFunction.getCompatibilityDateTimeValueFunction(database,

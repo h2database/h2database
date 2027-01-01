@@ -19,6 +19,7 @@ import org.h2.expression.ExpressionColumn;
 import org.h2.expression.condition.ConditionAndOr;
 import org.h2.expression.condition.ConditionAndOrN;
 import org.h2.message.DbException;
+import org.h2.table.Column;
 import org.h2.table.TableFilter;
 
 /**
@@ -152,7 +153,7 @@ final class OracleOuterJoins {
                 inner.add(filter);
             } else if (filter != null) {
                 others.add(filter);
-            } else {
+            } else if (!column.isConstantOrCompatibilityFunction(filters.get(0).getSession())) {
                 correlated = true;
             }
             return;
@@ -182,7 +183,9 @@ final class OracleOuterJoins {
                     && (alias == null || !f.isSynonymTarget(database, schema, alias))) {
                 continue;
             }
-            if (f.getColumn(name, true) != null) {
+            Column c = f.getColumn(name, true);
+            // an unqualified name does not reference the right operand of NATURAL JOIN or JOIN ... USING
+            if (c != null && (alias != null || !f.isCommonJoinColumnToExclude(c))) {
                 if (result != null) {
                     throw DbException.get(ErrorCode.AMBIGUOUS_COLUMN_NAME_1, name);
                 }

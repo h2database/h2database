@@ -190,6 +190,64 @@ SELECT * FROM DEPT WHERE DEPT (;
 SELECT * FROM DEPT WHERE DEPT (+;
 > exception FUNCTION_NOT_FOUND_1
 
+-- SYSDATE, SYSTIMESTAMP and constants are not correlation columns
+SELECT D.NAME, E.NAME FROM DEPT D, EMP E
+    WHERE D.ID = E.DEPT_ID(+) AND DATEADD(DAY, E.ID(+), DATE '2000-01-01') <= SYSDATE
+    AND DATEADD(DAY, E.ID(+), TIMESTAMP '2000-01-01 00:00:00') <= SYSTIMESTAMP ORDER BY D.ID;
+> NAME NAME
+> ---- ----
+> IT   Ann
+> HR   null
+> rows (ordered): 2
+
+CREATE CONSTANT MAX_ID VALUE 100;
+> ok
+
+SELECT D.NAME, E.NAME FROM DEPT D, EMP E WHERE D.ID = E.DEPT_ID(+) AND E.ID(+) < MAX_ID ORDER BY D.ID;
+> NAME NAME
+> ---- ----
+> IT   Ann
+> HR   null
+> rows (ordered): 2
+
+DROP CONSTANT MAX_ID;
+> ok
+
+-- common columns of NATURAL JOIN and JOIN ... USING are not ambiguous
+CREATE TABLE A(ID INT);
+> ok
+
+CREATE TABLE C(ID INT);
+> ok
+
+CREATE TABLE B(BID INT);
+> ok
+
+INSERT INTO A VALUES 1, 2;
+> update count: 2
+
+INSERT INTO C VALUES 1, 2;
+> update count: 2
+
+INSERT INTO B VALUES 1;
+> update count: 1
+
+SELECT ID, BID FROM A NATURAL JOIN C, B WHERE B.BID(+) = ID ORDER BY ID;
+> ID BID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+SELECT ID, BID FROM A JOIN C USING (ID), B WHERE B.BID(+) = ID AND ID = 1;
+> ID BID
+> -- ---
+> 1  1
+> rows: 1
+
+DROP TABLE A, B, C;
+> ok
+
 SET MODE Regular;
 > ok
 

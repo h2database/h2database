@@ -13,13 +13,11 @@ import java.util.LinkedHashSet;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
-import org.h2.engine.Database;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
 import org.h2.expression.condition.ConditionAndOr;
 import org.h2.expression.condition.ConditionAndOrN;
 import org.h2.message.DbException;
-import org.h2.table.Column;
 import org.h2.table.TableFilter;
 
 /**
@@ -33,11 +31,14 @@ final class OracleOuterJoins {
     /** The columns marked with {@code (+)}. */
     private final IdentityHashMap<ExpressionColumn, Boolean> marked = new IdentityHashMap<>();
 
-    /** The number of marked columns found in supported positions. */
-    private int found;
+    /** The marked columns found in supported positions. */
+    private final IdentityHashMap<ExpressionColumn, Boolean> found = new IdentityHashMap<>();
 
-    /** The join condition of each outer joined table. */
-    private final HashMap<TableFilter, Expression> joinConditions = new HashMap<>();
+    /** The number of visits of marked columns, shared ones are counted again. */
+    private int visits;
+
+    /** The join predicates of each outer joined table. */
+    private final HashMap<TableFilter, ArrayList<Expression>> joinConditions = new HashMap<>();
 
     /** The tables which have to precede an outer joined table. */
     private final HashMap<TableFilter, LinkedHashSet<TableFilter>> dependencies = new HashMap<>();
@@ -45,8 +46,13 @@ final class OracleOuterJoins {
     /** Whether the current predicate references a column of an outer query. */
     private boolean correlated;
 
-    private OracleOuterJoins(ArrayList<TableFilter> filters, ArrayList<ExpressionColumn> markedColumns) {
+    /** Whether the query is nested in another one. */
+    private final boolean nested;
+
+    private OracleOuterJoins(ArrayList<TableFilter> filters, ArrayList<ExpressionColumn> markedColumns,
+            boolean nested) {
         this.filters = filters;
+        this.nested = nested;
         for (ExpressionColumn c : markedColumns) {
             marked.put(c, Boolean.TRUE);
         }
@@ -59,11 +65,12 @@ final class OracleOuterJoins {
      * @param filters the table filters of the FROM clause
      * @param condition the WHERE condition
      * @param markedColumns the columns marked with {@code (+)}
+     * @param nested whether the query is nested in another one
      * @return the remaining WHERE condition, or {@code null}
      */
     static Expression apply(Select select, ArrayList<TableFilter> filters, Expression condition,
-            ArrayList<ExpressionColumn> markedColumns) {
-        return new OracleOuterJoins(filters, markedColumns).apply(select, condition);
+            ArrayList<ExpressionColumn> markedColumns, boolean nested) {
+        return new OracleOuterJoins(filters, markedColumns, nested).apply(select, condition);
     }
 
     private Expression apply(Select select, Expression condition) {
@@ -99,31 +106,34 @@ final class OracleOuterJoins {
             if (others.isEmpty()) {
                 local.put(e, table);
             } else {
-                joinConditions.merge(table, e, OracleOuterJoins::and);
+                joinConditions.computeIfAbsent(table, k -> new ArrayList<>()).add(e);
                 dependencies.computeIfAbsent(table, k -> new LinkedHashSet<>()).addAll(others);
             }
         }
-        if (found != marked.size()) {
+        if (found.size() != marked.size()) {
             throw unsupported("(+) in this position");
         }
         local.forEach((e, table) -> {
             if (joinConditions.containsKey(table)) {
-                joinConditions.merge(table, e, OracleOuterJoins::and);
+                joinConditions.get(table).add(e);
             } else {
                 // without a join predicate the operator has no effect
                 remaining.add(e);
             }
         });
         join(select);
-        Expression result = null;
-        for (Expression e : remaining) {
-            result = result == null ? e : and(result, e);
-        }
-        return result;
+        return and(remaining);
     }
 
-    private static Expression and(Expression left, Expression right) {
-        return new ConditionAndOr(ConditionAndOr.AND, left, right);
+    /**
+     * Combine predicates into a flat conjunction, deeply nested ones could
+     * cause a stack overflow.
+     */
+    private static Expression and(ArrayList<Expression> predicates) {
+        if (predicates == null || predicates.isEmpty()) {
+            return null;
+        }
+        return predicates.size() == 1 ? predicates.get(0) : new ConditionAndOrN(ConditionAndOr.AND, predicates);
     }
 
     private static void split(Expression e, ArrayList<Expression> conjuncts) {
@@ -149,50 +159,36 @@ final class OracleOuterJoins {
                 if (filter == null) {
                     throw DbException.get(ErrorCode.COLUMN_NOT_FOUND_1, column.getOriginalColumnName());
                 }
-                found++;
+                found.put(column, Boolean.TRUE);
+                visits++;
                 inner.add(filter);
             } else if (filter != null) {
                 others.add(filter);
-            } else if (!column.isConstantOrCompatibilityFunction(filters.get(0).getSession())) {
+            } else if (!column.isCompatibilityFunction()
+                    // in a nested query it may be a column of an outer query with the same name
+                    && (nested || !column.isConstant(filters.get(0).getSession()))) {
                 correlated = true;
             }
             return;
         }
-        int before = found;
+        int before = visits;
         for (int i = 0, l = e.getSubexpressionCount(); i < l; i++) {
             collect(e.getSubexpression(i), inner, others);
         }
-        if (found != before && isAndOr(e, ConditionAndOr.OR)) {
+        if (visits != before && isAndOr(e, ConditionAndOr.OR)) {
             throw unsupported("(+) in an operand of OR");
         }
     }
 
     /**
-     * Find the table filter of a column, or {@code null} for a column of an
-     * outer query or an unknown column.
+     * Find the table filter of a column with the usual resolution rules, or
+     * return {@code null} for a column of an outer query or an unknown column.
      */
     private TableFilter find(ExpressionColumn column) {
-        String alias = column.getOriginalTableAliasName();
-        String name = column.getOriginalColumnName();
-        TableFilter result = null;
         for (TableFilter f : filters) {
-            Database database = f.getSession().getDatabase();
-            String schema = column.getOriginalSchemaName();
-            if ((alias != null && !database.equalsIdentifiers(alias, f.getTableAlias())
-                    || schema != null && !database.equalsIdentifiers(schema, f.getSchemaName()))
-                    && (alias == null || !f.isSynonymTarget(database, schema, alias))) {
-                continue;
-            }
-            Column c = f.getColumn(name, true);
-            // an unqualified name does not reference the right operand of NATURAL JOIN or JOIN ... USING
-            if (c != null && (alias != null || !f.isCommonJoinColumnToExclude(c))) {
-                if (result != null) {
-                    throw DbException.get(ErrorCode.AMBIGUOUS_COLUMN_NAME_1, name);
-                }
-                result = f;
-            }
+            column.mapColumns(f, 0, Expression.MAP_INITIAL);
         }
-        return result;
+        return column.getTableFilter();
     }
 
     private void join(Select select) {
@@ -247,7 +243,7 @@ final class OracleOuterJoins {
             rootOf.put(next, root == null ? next : root);
             if (root != null) {
                 select.removeTopFilter(next);
-                root.addJoin(next, dependencies.containsKey(next), joinConditions.get(next));
+                root.addJoin(next, dependencies.containsKey(next), and(joinConditions.get(next)));
             }
         }
     }

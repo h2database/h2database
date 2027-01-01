@@ -315,17 +315,26 @@ public final class ExpressionColumn extends Expression {
 
     /**
      * Check whether this name, if it is not a column of any table, is a
-     * constant or a compatibility datetime function such as SYSDATE.
+     * constant.
      *
      * @param session the session
-     * @return whether it is a constant or a compatibility datetime function
+     * @return whether it is a constant
      */
-    public boolean isConstantOrCompatibilityFunction(SessionLocal session) {
+    public boolean isConstant(SessionLocal session) {
         Schema schema = session.getDatabase().findSchema(
                 tableAlias == null ? session.getCurrentSchemaName() : tableAlias);
-        return schema != null && schema.findConstant(columnName) != null
-                || tableAlias == null && !quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
-                        StringUtils.toUpperEnglish(columnName), -1) != null;
+        return schema != null && schema.findConstant(columnName) != null;
+    }
+
+    /**
+     * Check whether this name, if it is not a column of any table, is a
+     * compatibility datetime function such as SYSDATE.
+     *
+     * @return whether it is a compatibility datetime function
+     */
+    public boolean isCompatibilityFunction() {
+        return tableAlias == null && !quotedName && ModeFunction.getCompatibilityDateTimeValueFunction(database,
+                StringUtils.toUpperEnglish(columnName), -1) != null;
     }
 
     private Expression optimizeOther() {

@@ -3072,7 +3072,7 @@ public final class Parser extends ParserBase {
         Expression condition = readConditionWithoutWindowFunctions(command);
         if (outerJoinColumns != null && !outerJoinColumns.isEmpty()) {
             condition = OracleOuterJoins.apply(command, new ArrayList<>(command.getTopTableFilterList()), condition,
-                    outerJoinColumns);
+                    outerJoinColumns, command.getParentSelect() != null);
         }
         outerJoinColumns = null;
         if (condition != null) {

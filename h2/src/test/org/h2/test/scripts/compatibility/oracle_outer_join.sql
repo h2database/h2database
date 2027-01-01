@@ -248,6 +248,63 @@ SELECT ID, BID FROM A JOIN C USING (ID), B WHERE B.BID(+) = ID AND ID = 1;
 DROP TABLE A, B, C;
 > ok
 
+CREATE TABLE A(ID INT);
+> ok
+
+CREATE TABLE B(ID INT);
+> ok
+
+INSERT INTO A VALUES 1, 2;
+> update count: 2
+
+INSERT INTO B VALUES 1;
+> update count: 1
+
+-- row identifiers
+SELECT A.ID, B.ID FROM A, B WHERE A._ROWID_ = B._ROWID_(+) ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+-- DECODE reuses its first argument
+SELECT A.ID, B.ID FROM A, B WHERE A.ID = DECODE(B.ID(+), NULL, 0, 1) ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+-- an exposed name takes precedence over the target of a synonym
+CREATE SYNONYM S FOR B;
+> ok
+
+SELECT COUNT(*) FROM A, B, S WHERE A.ID = B.ID(+);
+>> 2
+
+DROP SYNONYM S;
+> ok
+
+-- a correlation column is not a constant with the same name
+CREATE CONSTANT ID2 VALUE 1;
+> ok
+
+CREATE TABLE O(ID2 INT);
+> ok
+
+SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = ID2) FROM O;
+> exception FEATURE_NOT_SUPPORTED_1
+
+DROP TABLE O;
+> ok
+
+DROP CONSTANT ID2;
+> ok
+
+DROP TABLE A, B;
+> ok
+
 SET MODE Regular;
 > ok
 

@@ -13,10 +13,13 @@ import java.util.LinkedHashSet;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
+import org.h2.expression.ArrayConstructorByQuery;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
+import org.h2.expression.Subquery;
 import org.h2.expression.condition.ConditionAndOr;
 import org.h2.expression.condition.ConditionAndOrN;
+import org.h2.expression.condition.PredicateWithSubquery;
 import org.h2.message.DbException;
 import org.h2.table.TableFilter;
 
@@ -48,6 +51,9 @@ final class OracleOuterJoins {
 
     /** Names of constants in the current predicate. */
     private final ArrayList<ExpressionColumn> constants = new ArrayList<>();
+
+    /** Whether the current predicate contains a subquery. */
+    private boolean subquery;
 
     private OracleOuterJoins(ArrayList<TableFilter> filters, ArrayList<ExpressionColumn> markedColumns) {
         this.filters = filters;
@@ -85,11 +91,16 @@ final class OracleOuterJoins {
             LinkedHashSet<TableFilter> inner = new LinkedHashSet<>();
             LinkedHashSet<TableFilter> others = new LinkedHashSet<>();
             correlated = false;
+            subquery = false;
             constants.clear();
             collect(e, inner, others);
             if (inner.isEmpty()) {
                 remaining.add(e);
                 continue;
+            }
+            if (subquery) {
+                // ORA-01799, its references to other tables are unknown
+                throw unsupported("(+) in a predicate with a subquery");
             }
             if (correlated) {
                 throw unsupported("(+) in a predicate with a correlation column");
@@ -170,6 +181,10 @@ final class OracleOuterJoins {
                 correlated = true;
             }
             return;
+        }
+        if (e instanceof Subquery || e instanceof PredicateWithSubquery
+                || e instanceof ArrayConstructorByQuery) {
+            subquery = true;
         }
         int before = visits;
         for (int i = 0, l = e.getSubexpressionCount(); i < l; i++) {

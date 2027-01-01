@@ -46,13 +46,11 @@ final class OracleOuterJoins {
     /** Whether the current predicate references a column of an outer query. */
     private boolean correlated;
 
-    /** Whether the query is nested in another one. */
-    private final boolean nested;
+    /** Names of constants in the current predicate. */
+    private final ArrayList<ExpressionColumn> constants = new ArrayList<>();
 
-    private OracleOuterJoins(ArrayList<TableFilter> filters, ArrayList<ExpressionColumn> markedColumns,
-            boolean nested) {
+    private OracleOuterJoins(ArrayList<TableFilter> filters, ArrayList<ExpressionColumn> markedColumns) {
         this.filters = filters;
-        this.nested = nested;
         for (ExpressionColumn c : markedColumns) {
             marked.put(c, Boolean.TRUE);
         }
@@ -65,12 +63,11 @@ final class OracleOuterJoins {
      * @param filters the table filters of the FROM clause
      * @param condition the WHERE condition
      * @param markedColumns the columns marked with {@code (+)}
-     * @param nested whether the query is nested in another one
      * @return the remaining WHERE condition, or {@code null}
      */
     static Expression apply(Select select, ArrayList<TableFilter> filters, Expression condition,
-            ArrayList<ExpressionColumn> markedColumns, boolean nested) {
-        return new OracleOuterJoins(filters, markedColumns, nested).apply(select, condition);
+            ArrayList<ExpressionColumn> markedColumns) {
+        return new OracleOuterJoins(filters, markedColumns).apply(select, condition);
     }
 
     private Expression apply(Select select, Expression condition) {
@@ -88,6 +85,7 @@ final class OracleOuterJoins {
             LinkedHashSet<TableFilter> inner = new LinkedHashSet<>();
             LinkedHashSet<TableFilter> others = new LinkedHashSet<>();
             correlated = false;
+            constants.clear();
             collect(e, inner, others);
             if (inner.isEmpty()) {
                 remaining.add(e);
@@ -99,6 +97,8 @@ final class OracleOuterJoins {
             if (inner.size() > 1) {
                 throw unsupported("A predicate may reference only one outer joined table");
             }
+            // whether these are constants or outer columns is known only later
+            constants.forEach(select::addConstantCandidate);
             TableFilter table = inner.iterator().next();
             if (others.contains(table)) {
                 throw unsupported("(+) is missing on a column of the outer joined table");
@@ -164,9 +164,9 @@ final class OracleOuterJoins {
                 inner.add(filter);
             } else if (filter != null) {
                 others.add(filter);
-            } else if (!column.isCompatibilityFunction()
-                    // in a nested query it may be a column of an outer query with the same name
-                    && (nested || !column.isConstant(filters.get(0).getSession()))) {
+            } else if (column.isConstant(filters.get(0).getSession())) {
+                constants.add(column);
+            } else if (!column.isCompatibilityFunction()) {
                 correlated = true;
             }
             return;

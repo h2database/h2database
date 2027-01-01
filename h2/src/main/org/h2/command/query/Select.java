@@ -94,6 +94,8 @@ public class Select extends Query {
      */
     private final Select parentSelect;
 
+    private ArrayList<ExpressionColumn> constantCandidates;
+
     /**
      * WHERE condition.
      */
@@ -190,6 +192,19 @@ public class Select extends Query {
         if (isTop) {
             topFilters.add(filter);
         }
+    }
+
+    /**
+     * Add a name in a predicate with the Oracle outer join operator which has
+     * to be a constant, and not a column of an outer query.
+     *
+     * @param column the name
+     */
+    public void addConstantCandidate(ExpressionColumn column) {
+        if (constantCandidates == null) {
+            constantCandidates = Utils.newSmallArrayList();
+        }
+        constantCandidates.add(column);
     }
 
     /**
@@ -1324,6 +1339,14 @@ public class Select extends Query {
 
     @Override
     public void preparePlan() {
+        if (constantCandidates != null) {
+            // names of constants which were mapped to columns of an outer query
+            for (ExpressionColumn c : constantCandidates) {
+                if (c.getTableFilter() != null) {
+                    throw DbException.getUnsupportedException("(+) in a predicate with a correlation column");
+                }
+            }
+        }
         if (condition != null) {
             for (TableFilter f : filters) {
                 // outer joins: must not add index conditions such as

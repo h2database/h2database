@@ -3072,7 +3072,7 @@ public final class Parser extends ParserBase {
         Expression condition = readConditionWithoutWindowFunctions(command);
         if (outerJoinColumns != null && !outerJoinColumns.isEmpty()) {
             condition = OracleOuterJoins.apply(command, new ArrayList<>(command.getTopTableFilterList()), condition,
-                    outerJoinColumns, command.getParentSelect() != null);
+                    outerJoinColumns);
         }
         outerJoinColumns = null;
         if (condition != null) {
@@ -4925,7 +4925,7 @@ public final class Parser extends ParserBase {
         boolean nonKeyword = nonKeywords != null && nonKeywords.get(currentTokenType);
         String name = currentToken;
         read();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             return readCompatibilityFunction(upperName(name));
         } else if (nonKeyword) {
             return readIf(DOT) ? readTermObjectDot(name) : new ExpressionColumn(database, null, null, name);
@@ -5416,7 +5416,7 @@ public final class Parser extends ParserBase {
         boolean nonKeyword = nonKeywords != null && nonKeywords.get(currentTokenType);
         String name = currentToken;
         read();
-        if (readIf(OPEN_PAREN)) {
+        if (!isOuterJoinOperator() && readIf(OPEN_PAREN)) {
             return null;
         } else if (nonKeyword) {
             return readIf(DOT) ? readTermObjectDot(name) : new ExpressionColumn(database, null, null, name);

@@ -299,10 +299,50 @@ SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) = ID2) FROM O
 DROP TABLE O;
 > ok
 
+-- a constant in a nested query
+SELECT * FROM (SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) <= ID2) ORDER BY ID;
+> ID
+> --
+> 1
+> 2
+> rows (ordered): 2
+
+SELECT (SELECT COUNT(*) FROM A, B WHERE A.ID = B.ID(+) AND B.ID(+) <= ID2) FROM DUAL;
+>> 2
+
 DROP CONSTANT ID2;
 > ok
 
 DROP TABLE A, B;
+> ok
+
+-- columns named as non-keywords
+SET NON_KEYWORDS YEAR, KEY;
+> ok
+
+CREATE TABLE A(ID INT);
+> ok
+
+CREATE TABLE B(YEAR INT, KEY INT);
+> ok
+
+INSERT INTO A VALUES 1, 2;
+> update count: 2
+
+INSERT INTO B VALUES (1, 1);
+> update count: 1
+
+SELECT ID, YEAR FROM A, B WHERE ID = YEAR(+) AND ID = KEY(+) ORDER BY ID;
+> ID YEAR
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+DROP TABLE A, B;
+> ok
+
+SET NON_KEYWORDS;
 > ok
 
 SET MODE Regular;

@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
+import org.h2.engine.Database;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
 import org.h2.expression.condition.ConditionAndOr;
@@ -174,11 +175,11 @@ final class OracleOuterJoins {
         String name = column.getOriginalColumnName();
         TableFilter result = null;
         for (TableFilter f : filters) {
-            if (alias != null && !f.getSession().getDatabase().equalsIdentifiers(alias, f.getTableAlias())) {
-                continue;
-            }
+            Database database = f.getSession().getDatabase();
             String schema = column.getOriginalSchemaName();
-            if (schema != null && !f.getSession().getDatabase().equalsIdentifiers(schema, f.getSchemaName())) {
+            if ((alias != null && !database.equalsIdentifiers(alias, f.getTableAlias())
+                    || schema != null && !database.equalsIdentifiers(schema, f.getSchemaName()))
+                    && (alias == null || !f.isSynonymTarget(database, schema, alias))) {
                 continue;
             }
             if (f.getColumn(name, true) != null) {

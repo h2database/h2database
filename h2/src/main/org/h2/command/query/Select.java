@@ -192,6 +192,25 @@ public class Select extends Query {
         }
     }
 
+    /**
+     * Returns the top level table filters in the order of the FROM clause.
+     *
+     * @return the top level table filters
+     */
+    public ArrayList<TableFilter> getTopTableFilterList() {
+        return topFilters;
+    }
+
+    /**
+     * Remove a table filter from the top level ones after it was joined to
+     * another one.
+     *
+     * @param filter the table filter
+     */
+    public void removeTopFilter(TableFilter filter) {
+        topFilters.remove(filter);
+    }
+
     private static boolean hasExposedAlias(TableFilter filter) {
         return filter.hasAlias() || filter.getSynonym() != null;
     }

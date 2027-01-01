@@ -405,6 +405,15 @@ public final class ExpressionColumn extends Expression {
         return column;
     }
 
+    /**
+     * Returns the schema name as written in the query.
+     *
+     * @return the schema name, or {@code null}
+     */
+    public String getOriginalSchemaName() {
+        return schemaName;
+    }
+
     public String getOriginalColumnName() {
         return columnName;
     }

@@ -97,6 +97,11 @@ public class Select extends Query {
     private ArrayList<ExpressionColumn> constantCandidates;
 
     /**
+     * Table filters of explicit joins, they cannot be outer joined with (+).
+     */
+    private ArrayList<TableFilter> ansiJoinedFilters;
+
+    /**
      * WHERE condition.
      */
     private Expression condition;
@@ -224,6 +229,28 @@ public class Select extends Query {
      */
     public void removeTopFilter(TableFilter filter) {
         topFilters.remove(filter);
+    }
+
+    /**
+     * Remember a table filter which is a part of an explicit join.
+     *
+     * @param filter the table filter
+     */
+    public void addAnsiJoinedFilter(TableFilter filter) {
+        if (ansiJoinedFilters == null) {
+            ansiJoinedFilters = Utils.newSmallArrayList();
+        }
+        ansiJoinedFilters.add(filter);
+    }
+
+    /**
+     * Whether a table filter is a part of an explicit join.
+     *
+     * @param filter the table filter
+     * @return whether it is
+     */
+    public boolean isAnsiJoinedFilter(TableFilter filter) {
+        return ansiJoinedFilters != null && ansiJoinedFilters.contains(filter);
     }
 
     /**

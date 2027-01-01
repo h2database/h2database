@@ -148,6 +148,12 @@ final class OracleOuterJoins {
             throw unsupported("(+) in this position");
         }
         useInnerJoins(unmarked, remaining);
+        for (TableFilter table : dependencies.keySet()) {
+            if (select.isAnsiJoinedFilter(table)) {
+                // its ON condition must not apply to a null row, like ORA-25156
+                throw unsupported("(+) on a table of an ANSI join");
+            }
+        }
         local.forEach((e, table) -> {
             if (joinConditions.containsKey(table)) {
                 joinConditions.get(table).add(e);

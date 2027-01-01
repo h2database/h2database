@@ -2886,6 +2886,9 @@ public final class Parser extends ParserBase {
         do {
             TableFilter top = readTableReference();
             command.addTableFilter(top, true);
+            if (database.getMode().oracleOuterJoinOperator && (top.getJoin() != null || top.getNestedJoin() != null)) {
+                top.visit(command::addAnsiJoinedFilter);
+            }
             boolean isOuter = false;
             for (;;) {
                 TableFilter n = top.getNestedJoin();

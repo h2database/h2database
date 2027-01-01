@@ -223,7 +223,8 @@ final class OracleOuterJoins {
      * the comparisons which join it with a table. Other predicates without (+),
      * such as COALESCE(...) IS NOT NULL, filter the result of the outer join.
      */
-    private void useInnerJoins(ArrayList<ArrayList<LinkedHashSet<TableFilter>>> unmarked, ArrayList<Expression> remaining) {
+    private void useInnerJoins(ArrayList<ArrayList<LinkedHashSet<TableFilter>>> unmarked,
+            ArrayList<Expression> remaining) {
         for (TableFilter table : filters) {
             LinkedHashSet<TableFilter> others = dependencies.get(table);
             if (others != null && unmarked.stream().anyMatch(u -> compares(u, table, others))) {

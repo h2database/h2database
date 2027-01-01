@@ -27,6 +27,8 @@ Command is executed in the following logical order:
 If FROM clause is not specified a single row is constructed.
 
 2. WHERE filters rows. Aggregate or window functions are not allowed in this clause.
+In Oracle compatibility mode conditions marked with the (+) operator after a column name
+are executed as outer joins.
 
 3. GROUP BY groups the result by the given expression(s).
 If GROUP BY clause is not specified, but non-window aggregate functions are used or HAVING is specified

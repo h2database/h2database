@@ -226,6 +226,19 @@ public class Select extends Query {
         topFilters.remove(filter);
     }
 
+    /**
+     * Replace a top level nested inner join with its members.
+     *
+     * @param nestedJoin the table filter of the nested join
+     * @param members the table filters of its members
+     */
+    public void replaceNestedJoin(TableFilter nestedJoin, ArrayList<TableFilter> members) {
+        filters.remove(nestedJoin);
+        int index = topFilters.indexOf(nestedJoin);
+        topFilters.remove(index);
+        topFilters.addAll(index, members);
+    }
+
     private static boolean hasExposedAlias(TableFilter filter) {
         return filter.hasAlias() || filter.getSynonym() != null;
     }

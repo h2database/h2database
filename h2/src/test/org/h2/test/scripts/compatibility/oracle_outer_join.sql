@@ -357,6 +357,40 @@ INSERT INTO C VALUES 10;
 SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND A.K = NVL(B.K, A.K);
 >> 1
 
+-- not a comparison of the two tables, so it filters the outer join result
+SELECT A.ID FROM A, B WHERE A.ID = B.ID(+) AND COALESCE(B.ID, A.ID) IS NOT NULL ORDER BY A.ID;
+> ID
+> --
+> 1
+> 2
+> rows (ordered): 2
+
+-- references in a quantified comparison
+SELECT A.ID, B.ID FROM A, B, C WHERE B.ID(+) = CASE WHEN A.ID = ANY(C.ID - 9) THEN A.ID ELSE 0 END ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+SELECT A.ID, B.ID FROM A, B WHERE B.ID(+) = ANY(ARRAY[A.ID]) ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+-- parenthesized inner joins
+SELECT A.ID, B.ID FROM A JOIN (C JOIN C D ON C.ID = D.ID) ON A.ID < C.ID, B WHERE A.ID = B.ID(+) ORDER BY A.ID;
+> ID ID
+> -- ----
+> 1  1
+> 2  null
+> rows (ordered): 2
+
+SELECT A.ID FROM A JOIN (C LEFT JOIN C D ON C.ID = D.ID) ON A.ID < C.ID, B WHERE A.ID = B.ID(+);
+> exception FEATURE_NOT_SUPPORTED_1
+
 -- joined with two tables
 SELECT A.ID, B.ID FROM A, B, C WHERE B.ID(+) = A.ID AND B.ID2(+) = C.ID ORDER BY A.ID;
 > ID ID

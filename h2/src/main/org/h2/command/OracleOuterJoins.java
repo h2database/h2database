@@ -18,8 +18,13 @@ import org.h2.expression.ArrayConstructorByQuery;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionColumn;
 import org.h2.expression.Subquery;
+import org.h2.expression.condition.BetweenPredicate;
+import org.h2.expression.condition.CompareLike;
+import org.h2.expression.condition.Comparison;
 import org.h2.expression.condition.ConditionAndOr;
 import org.h2.expression.condition.ConditionAndOrN;
+import org.h2.expression.condition.ConditionInArray;
+import org.h2.expression.condition.ConditionInList;
 import org.h2.expression.condition.PredicateWithSubquery;
 import org.h2.message.DbException;
 import org.h2.table.TableFilter;
@@ -81,9 +86,17 @@ final class OracleOuterJoins {
 
     private Expression apply(Select select, Expression condition) {
         session = select.getSession();
-        for (TableFilter f : filters) {
-            if (f.getJoin() != null || f.getNestedJoin() != null) {
-                throw unsupported("(+) combined with ANSI joins");
+        for (int i = 0; i < filters.size(); i++) {
+            TableFilter f = filters.get(i);
+            if (f.getJoin() != null) {
+                throw unsupported("(+) combined with ANSI outer joins");
+            }
+            if (f.getNestedJoin() != null) {
+                // a parenthesized inner join, check its members next
+                ArrayList<TableFilter> members = flatten(select, f.getNestedJoin());
+                select.replaceNestedJoin(f, members);
+                filters.remove(i);
+                filters.addAll(i--, members);
             }
         }
         ArrayList<Expression> conjuncts = new ArrayList<>();
@@ -91,8 +104,8 @@ final class OracleOuterJoins {
         ArrayList<Expression> remaining = new ArrayList<>();
         // predicates with (+) which do not reference any other table
         LinkedHashMap<Expression, TableFilter> local = new LinkedHashMap<>();
-        // tables referenced together by predicates without (+)
-        ArrayList<LinkedHashSet<TableFilter>> unmarked = new ArrayList<>();
+        // tables referenced by each side of the comparisons without (+)
+        ArrayList<ArrayList<LinkedHashSet<TableFilter>>> unmarked = new ArrayList<>();
         for (Expression e : conjuncts) {
             LinkedHashSet<TableFilter> inner = new LinkedHashSet<>();
             LinkedHashSet<TableFilter> others = new LinkedHashSet<>();
@@ -101,8 +114,8 @@ final class OracleOuterJoins {
             constants.clear();
             collect(e, inner, others);
             if (inner.isEmpty()) {
-                if (others.size() > 1) {
-                    unmarked.add(others);
+                if (others.size() > 1 && isComparison(e)) {
+                    unmarked.add(operandTables(e));
                 }
                 remaining.add(e);
                 continue;
@@ -147,14 +160,65 @@ final class OracleOuterJoins {
     }
 
     /**
-     * Like Oracle, use an inner join for a table if (+) is missing in some of
-     * the predicates which join it with a table.
+     * Turn a nested inner join into a list of tables, their join conditions are
+     * added to the WHERE condition as for other inner joins.
      */
-    private void useInnerJoins(ArrayList<LinkedHashSet<TableFilter>> unmarked, ArrayList<Expression> remaining) {
+    private static ArrayList<TableFilter> flatten(Select select, TableFilter first) {
+        ArrayList<TableFilter> members = new ArrayList<>();
+        for (TableFilter f = first, next; f != null; f = next) {
+            if (f.isJoinOuter()) {
+                throw unsupported("(+) combined with ANSI outer joins");
+            }
+            next = f.getJoin();
+            Expression on = f.getJoinCondition();
+            if (on != null) {
+                select.addCondition(on);
+            }
+            f.removeJoinCondition();
+            f.removeJoin();
+            members.add(f);
+        }
+        return members;
+    }
+
+    private static boolean isComparison(Expression e) {
+        return e instanceof Comparison || e instanceof CompareLike || e instanceof BetweenPredicate
+                || e instanceof ConditionInList || e instanceof ConditionInArray;
+    }
+
+    private ArrayList<LinkedHashSet<TableFilter>> operandTables(Expression comparison) {
+        ArrayList<LinkedHashSet<TableFilter>> operands = new ArrayList<>();
+        for (int i = 0, l = comparison.getSubexpressionCount(); i < l; i++) {
+            LinkedHashSet<TableFilter> tables = new LinkedHashSet<>();
+            collect(comparison.getSubexpression(i), new LinkedHashSet<>(), tables);
+            operands.add(tables);
+        }
+        return operands;
+    }
+
+    private static boolean compares(ArrayList<LinkedHashSet<TableFilter>> operands, TableFilter table,
+            LinkedHashSet<TableFilter> others) {
+        for (int i = 0; i < operands.size(); i++) {
+            if (operands.get(i).contains(table)) {
+                for (int j = 0; j < operands.size(); j++) {
+                    if (i != j && others.stream().anyMatch(operands.get(j)::contains)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Like Oracle, use an inner join for a table if (+) is missing in some of
+     * the comparisons which join it with a table. Other predicates without (+),
+     * such as COALESCE(...) IS NOT NULL, filter the result of the outer join.
+     */
+    private void useInnerJoins(ArrayList<ArrayList<LinkedHashSet<TableFilter>>> unmarked, ArrayList<Expression> remaining) {
         for (TableFilter table : filters) {
             LinkedHashSet<TableFilter> others = dependencies.get(table);
-            if (others != null && unmarked.stream()
-                    .anyMatch(u -> u.contains(table) && others.stream().anyMatch(u::contains))) {
+            if (others != null && unmarked.stream().anyMatch(u -> compares(u, table, others))) {
                 dependencies.remove(table);
                 remaining.addAll(joinConditions.remove(table));
             }

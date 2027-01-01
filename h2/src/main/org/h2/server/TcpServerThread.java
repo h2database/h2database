@@ -493,10 +493,7 @@ public class TcpServerThread implements Runnable {
         case SessionRemote.GET_JDBC_META: {
             int code = transfer.readInt();
             int length = transfer.readInt();
-            Value[] args = new Value[length];
-            for (int i = 0; i < length; i++) {
-                args[i] = transfer.readValue(null);
-            }
+            Value[] args = transfer.readValues(length, null);
             int old = session.getModificationId();
             ResultInterface result;
             session.lock();
@@ -521,14 +518,10 @@ public class TcpServerThread implements Runnable {
             int id = transfer.readInt();
             Command command = (Command) cache.getObject(id, false);
             int size = transfer.readInt();
-            ArrayList<Value[]> batchParameters = new ArrayList<>(size);
+            ArrayList<Value[]> batchParameters = new ArrayList<>(Transfer.initialCapacity(size));
             for (int i = 0; i < size; i++) {
                 int len = transfer.readInt();
-                Value[] parameters = new Value[len];
-                for (int j = 0; j < len; j++) {
-                    parameters[j] = transfer.readValue(null);
-                }
-                batchParameters.add(parameters);
+                batchParameters.add(transfer.readValues(len, null));
             }
             Object generatedKeysRequest = readGeneratedKeysRequest();
             int old = session.getModificationId();
@@ -577,19 +570,11 @@ public class TcpServerThread implements Runnable {
             return Boolean.TRUE;
         case GeneratedKeysMode.COLUMN_NUMBERS: {
             int len = transfer.readInt();
-            int[] keys = new int[len];
-            for (int i = 0; i < len; i++) {
-                keys[i] = transfer.readInt();
-            }
-            return keys;
+            return transfer.readInts(len);
         }
         case GeneratedKeysMode.COLUMN_NAMES: {
             int len = transfer.readInt();
-            String[] keys = new String[len];
-            for (int i = 0; i < len; i++) {
-                keys[i] = transfer.readString();
-            }
-            return keys;
+            return transfer.readStrings(len);
         }
         default:
             throw DbException.get(ErrorCode.CONNECTION_BROKEN_1,

@@ -448,15 +448,6 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
      * @return the new root reference
      */
     RootReference<K,V> clearIt() {
-        store.beforeMapOperation();
-        try {
-            return clearNow();
-        } finally {
-            store.afterMapOperation();
-        }
-    }
-
-    private RootReference<K,V> clearNow() {
         Page<K,V> emptyRootPage = createEmptyLeaf();
         int attempt = 0;
         while (true) {
@@ -1371,15 +1362,6 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
      * @param value to be appended
      */
     public void append(K key, V value) {
-        store.beforeMapOperation();
-        try {
-            appendNow(key, value);
-        } finally {
-            store.afterMapOperation();
-        }
-    }
-
-    private void appendNow(K key, V value) {
         if (singleWriter) {
             beforeWrite();
             RootReference<K,V> rootReference = lockRoot(getRoot(), 1);
@@ -1409,15 +1391,6 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
      * Non-updating method may be used concurrently, but latest removal may not be visible.
      */
     public void trimLast() {
-        store.beforeMapOperation();
-        try {
-            trimLastNow();
-        } finally {
-            store.afterMapOperation();
-        }
-    }
-
-    private void trimLastNow() {
         if (singleWriter) {
             RootReference<K,V> rootReference = getRoot();
             int appendCounter = rootReference.getAppendCounter();
@@ -1898,6 +1871,17 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
          * to provide opportunity for internal state maintenance.
          */
         public void onPageReplaced() {}
+
+        /**
+         * Whether the map root lock must be held across {@link #decide(Object, Object)}
+         * and the root update, e.g. when the decision maker mutates another map
+         * (such as an undo log) before the root update is committed.
+         *
+         * @return true if the map root lock is required before deciding
+         */
+        public boolean requiresRootLock() {
+            return false;
+        }
     }
 
     /**
@@ -1909,15 +1893,6 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
      * @return previous value, if mapping for that key existed, or null otherwise
      */
     public V operate(K key, V value, DecisionMaker<V> decisionMaker) {
-        store.beforeMapOperation();
-        try {
-            return operateNow(key, value, decisionMaker);
-        } finally {
-            store.afterMapOperation();
-        }
-    }
-
-    private V operateNow(K key, V value, DecisionMaker<V> decisionMaker) {
         CursorPos<K,V> tip = null;
         IntValueHolder unsavedMemoryHolder = new IntValueHolder();
         for (int attempt = 0;; decisionMaker.reset()) {
@@ -1928,7 +1903,7 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
                 if (attempt++ == 0) {
                     beforeWrite();
                 }
-                if (attempt > 5 || rootReference.isLocked()) {
+                if (decisionMaker.requiresRootLock() || attempt > 5 || rootReference.isLocked()) {
                     rootReference = lockRoot(rootReference, attempt);
                     locked = true;
                 }

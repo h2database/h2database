@@ -173,30 +173,6 @@ public final class MVStore implements AutoCloseable {
      */
     private final AtomicBoolean storeOperationInProgress = new AtomicBoolean();
 
-    /**
-     * Set while a set of root references for a new stored version is being collected,
-     * to indicate that map modifications have to be paused.
-     */
-    private volatile boolean mapOperationsPaused;
-
-    /**
-     * The thread which has paused map modifications, it is allowed to modify maps meanwhile.
-     */
-    private volatile Thread mapOperationsPausingThread;
-
-    /**
-     * Number of map modifications in progress across all threads.
-     */
-    private final AtomicInteger runningMapOperations = new AtomicInteger();
-
-    /**
-     * Per-thread counter of nested map modifications of the current thread.
-     * A nested modification (one made from within another one, for example, from a decision maker)
-     * is not paused when a pause is checked, because the outermost one is already accounted for
-     * and is being waited for by the collecting thread anyway.
-     */
-    private static final ThreadLocal<Integer> nestedMapOperations = ThreadLocal.withInitial(() -> 0);
-
     private volatile int state;
 
     private volatile long closingThreadId;
@@ -1025,82 +1001,68 @@ public final class MVStore implements AutoCloseable {
     }
 
     private ArrayList<Page<?,?>> collectChangedMapRoots(long version) {
-        Thread currentThread = Thread.currentThread();
-        mapOperationsPausingThread = currentThread;
-        mapOperationsPaused = true;
-        try {
-            // Wait for completion of all map modifications, which are already in flight,
-            // to ensure that the collected below set of root references constitutes a
-            // consistent snapshot of all the maps, taken at a single point in time,
-            // regardless of the order in which individual maps are processed.
-            // A snapshot, which is not consistent in that sense, may leave a modification
-            // of a regular map without the corresponding undo log record of a transactional
-            // map (undo log entries are written before the data is changed and removed only
-            // after the data is committed or reverted), and therefore make the modification
-            // irreversible on re-opening after a crash, thus breaking atomicity of committed
-            // transactions.
-            while (runningMapOperations.get() > nestedMapOperations.get()) {
-                Thread.yield();
-            }
-            return doCollectChangedMapRoots(version);
-        } finally {
-            mapOperationsPaused = false;
-        }
-    }
-
-    private ArrayList<Page<?,?>> doCollectChangedMapRoots(long version) {
         long lastStoredVersion = version - 2;
         ArrayList<Page<?,?>> changed = new ArrayList<>();
-        for (Iterator<MVMap<?, ?>> iter = maps.values().iterator(); iter.hasNext(); ) {
-            MVMap<?, ?> map = iter.next();
-            RootReference<?,?> rootReference = map.setWriteVersion(version);
-            if (rootReference == null) {
-                iter.remove();
-            } else if (map.getCreateVersion() < version && // if map was created after storing started, skip it
-                    !map.isVolatile() &&
-                    map.hasChangesSince(lastStoredVersion)) {
-                assert rootReference.version <= version : rootReference.version + " > " + version;
-                // simply checking rootPage.isSaved() won't work here because
-                // after deletion previously saved page
-                // may pop up as a root, but we still need
-                // to save new root pos in meta
-                changed.add(rootReference.root);
+        int retries = 0;
+        while (true) {
+            changed.clear();
+            MVMap<?, ?>[] mapArray = maps.values().toArray(new MVMap<?, ?>[0]);
+            int expectedMapCount = mapArray.length;
+            RootReference<?, ?>[] refs = new RootReference<?, ?>[expectedMapCount];
+            int activeCount = 0;
+            for (MVMap<?, ?> map : mapArray) {
+                RootReference<?,?> rootReference = map.getRoot();
+                if (rootReference.version < version || rootReference.getAppendCounter() > 0) {
+                    rootReference = map.setWriteVersion(version);
+                    if (rootReference == null) {
+                        maps.remove(map.getId(), map);
+                        expectedMapCount--;
+                        continue;
+                    }
+                }
+                refs[activeCount] = rootReference;
+                mapArray[activeCount] = map;
+                activeCount++;
+                if (map.getCreateVersion() < version && // if map was created after storing started, skip it
+                        !map.isVolatile() &&
+                        rootReference.hasChangesSince(lastStoredVersion, map.isPersistent())) {
+                    assert rootReference.version <= version : rootReference.version + " > " + version;
+                    // simply checking rootPage.isSaved() won't work here because
+                    // after deletion previously saved page
+                    // may pop up as a root, but we still need
+                    // to save new root pos in meta
+                    changed.add(rootReference.root);
+                }
+            }
+            RootReference<?,?> metaRef = meta.getRoot();
+            if (metaRef.version < version || metaRef.getAppendCounter() > 0) {
+                metaRef = meta.setWriteVersion(version);
+            }
+            if (metaRef.hasChangesSince(lastStoredVersion, meta.isPersistent()) || metaChanged) {
+                assert metaRef != null && metaRef.version <= version
+                        : metaRef == null ? "null" : metaRef.version + " > " + version;
+                changed.add(metaRef.root);
+            }
+            if (maps.size() == expectedMapCount
+                    && meta.getRoot() == metaRef
+                    && allRootsUnchanged(mapArray, activeCount, refs)) {
+                return changed;
+            }
+            if (retries++ == 0) {
+                Thread.onSpinWait();
+            } else {
+                Thread.yield();
             }
         }
-        RootReference<?,?> rootReference = meta.setWriteVersion(version);
-        if (meta.hasChangesSince(lastStoredVersion) || metaChanged) {
-            assert rootReference != null && rootReference.version <= version
-                    : rootReference == null ? "null" : rootReference.version + " > " + version;
-            changed.add(rootReference.root);
-        }
-        return changed;
     }
 
-    /**
-     * Wait until the currently collected set of root references is complete,
-     * unless the calling thread is the one collecting them or the modification
-     * is a nested one (already accounted for by the enclosing modification).
-     * This ensures that a map modification is either fully included into the
-     * collected set of root references, or not started until collection is over.
-     */
-    void beforeMapOperation() {
-        boolean nested = nestedMapOperations.get() > 0;
-        Thread currentThread = Thread.currentThread();
-        do {
-            nestedMapOperations.set(nestedMapOperations.get() + 1);
-            runningMapOperations.incrementAndGet();
-            if (nested || !mapOperationsPaused || currentThread == mapOperationsPausingThread) {
-                return;
+    private static boolean allRootsUnchanged(MVMap<?, ?>[] mapArray, int count, RootReference<?, ?>[] refs) {
+        for (int i = 0; i < count; i++) {
+            if (mapArray[i].getRoot() != refs[i]) {
+                return false;
             }
-            runningMapOperations.decrementAndGet();
-            nestedMapOperations.set(nestedMapOperations.get() - 1);
-            Thread.yield();
-        } while (true);
-    }
-
-    void afterMapOperation() {
-        runningMapOperations.decrementAndGet();
-        nestedMapOperations.set(nestedMapOperations.get() - 1);
+        }
+        return true;
     }
 
     public long getTimeAbsolute() {
@@ -1513,29 +1475,13 @@ public final class MVStore implements AutoCloseable {
                 // if unsaved memory creation rate is too high,
                 // some back pressure need to be applied
                 // to slow things down and avoid OOME
-                // (never in a blocking manner when a map operation is registered
-                // on the current thread, because a store operation in progress
-                // holds storeLock and waits for registered map operations to be
-                // completed, therefore blocking on storeLock here would deadlock)
-                if (requireStore() && !map.isSingleWriter() && !isMapOperationRegistered()) {
+                if (requireStore() && !map.isSingleWriter()) {
                     commit(MVStore::requireStore);
                 } else {
                     tryCommit(MVStore::needStore);
                 }
             }
         }
-    }
-
-    /**
-     * Check whether a map operation is currently registered on the calling thread,
-     * which means it has to avoid blocking on storeLock, because such blocking may
-     * deadlock with a store operation in progress, which holds the lock and waits
-     * for completion of registered map operations.
-     *
-     * @return true if a map operation is registered on the current thread
-     */
-    private static boolean isMapOperationRegistered() {
-        return nestedMapOperations.get() > 0;
     }
 
     private boolean requireStore() {

@@ -105,6 +105,8 @@ public class TransactionStore implements AutoCloseable
      */
     final AtomicLong rollbackCounter = new AtomicLong();
 
+    private final AtomicInteger commitOrderCounter = new AtomicInteger(1);
+
     /**
      * Soft limit on the number of concurrently opened transactions.
      * Not really needed but used by some test.
@@ -591,28 +593,29 @@ public class TransactionStore implements AutoCloseable
     void commit(Transaction t, boolean recovery) {
         if (!store.isClosed()) {
             int transactionId = t.transactionId;
-
-            // this is an atomic action that causes all changes
-            // made by this transaction, to be considered as "committed"
-            VersionedBitSet committingTx = flipCommittingTransactionsBit(transactionId, true);
-
-            t.notifyAllWaitingTransactions();
-
-            t.markStatementStart(null);
-
-            // Now mark log as "committed".
-            // It does not change the way this transaction is treated by others,
-            // but preserves fact of commit in case of abrupt termination.
             MVMap<Long,Record<?,?>> undoLog = undoLogs[transactionId];
-            if (!recovery) {
-                markUndoLogAsCommitted(transactionId, committingTx.getVersion());
-            }
-
-            Cursor<Long,Record<?,?>> cursor = undoLog.cursor(null);
-
-            CommitDecisionMaker<Object> commitDecisionMaker = new CommitDecisionMaker<>(t, store.getKeysPerPage());
-
+            boolean committingBitSet = false;
             try {
+                // Now mark log as "committed".
+                // It does not change the way this transaction is treated by others,
+                // but preserves fact of commit in case of abrupt termination.
+                if (!recovery) {
+                    markUndoLogAsCommitted(transactionId, commitOrderCounter.incrementAndGet());
+                }
+
+                // this is an atomic action that causes all changes
+                // made by this transaction, to be considered as "committed"
+                flipCommittingTransactionsBit(transactionId, true);
+                committingBitSet = true;
+
+                t.notifyAllWaitingTransactions();
+
+                t.markStatementStart(null);
+
+                Cursor<Long,Record<?,?>> cursor = undoLog.cursor(null);
+
+                CommitDecisionMaker<Object> commitDecisionMaker = new CommitDecisionMaker<>(t, store.getKeysPerPage());
+
                 while (cursor.hasNext()) {
                     long undoKey = cursor.next();
                     Record<?, ?> record = cursor.getValue();
@@ -636,9 +639,13 @@ public class TransactionStore implements AutoCloseable
                 t.markStatementEnd();
             } finally {
                 try {
-                    undoLog.clear();
+                    if (committingBitSet) {
+                        undoLog.clear();
+                    }
                 } finally {
-                    flipCommittingTransactionsBit(transactionId, false);
+                    if (committingBitSet) {
+                        flipCommittingTransactionsBit(transactionId, false);
+                    }
                 }
             }
         }

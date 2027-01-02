@@ -61,8 +61,8 @@ public class TestTornCommit extends TestDb {
                 }
             }
             int exit = p.waitFor();
-            if (exit == 3) {
-                fail("A transfer thread of the subprocess has failed");
+            if (exit != 137) {
+                fail("Unexpected subprocess exit code: " + exit);
             }
             try (Connection conn = DriverManager.getConnection(url);
                     Statement stat = conn.createStatement()) {

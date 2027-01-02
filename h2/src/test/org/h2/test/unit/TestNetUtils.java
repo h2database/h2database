@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,6 +46,7 @@ public class TestNetUtils extends TestBase {
         testFrequentConnections(false, 1000);
         testIpToShortForm();
         testTcpQuickack();
+        testAccept();
     }
 
     private static void testFrequentConnections(boolean ssl, int count) throws Exception {
@@ -184,6 +186,27 @@ public class TestNetUtils extends TestBase {
         } catch (IOException e) {
             e.printStackTrace();
         }
+    }
+
+    private void testAccept() throws Exception {
+        AtomicInteger failures = new AtomicInteger(2);
+        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress()) {
+            @Override
+            public Socket accept() throws IOException {
+                if (failures.getAndDecrement() > 0) {
+                    throw new SocketException("Too many open files");
+                }
+                return super.accept();
+            }
+        };
+        try (Socket client = new Socket(serverSocket.getInetAddress(), serverSocket.getLocalPort());
+                Socket socket = NetUtils.accept(serverSocket)) {
+            assertEquals(client.getLocalPort(), socket.getPort());
+            assertEquals(-1, failures.get());
+        } finally {
+            serverSocket.close();
+        }
+        assertThrows(IOException.class, () -> NetUtils.accept(serverSocket));
     }
 
 }

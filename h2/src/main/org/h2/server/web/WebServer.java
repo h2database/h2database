@@ -425,7 +425,7 @@ public class WebServer implements Service {
         this.listenerThread = Thread.currentThread();
         try {
             while (serverSocket != null) {
-                Socket s = serverSocket.accept();
+                Socket s = NetUtils.accept(serverSocket);
                 WebThread c = new WebThread(s, this);
                 running.add(c);
                 c.start();

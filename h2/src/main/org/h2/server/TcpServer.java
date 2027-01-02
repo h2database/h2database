@@ -256,7 +256,7 @@ public class TcpServer implements Service {
         String threadName = listenerThread.getName();
         try {
             while (!stop) {
-                Socket s = serverSocket.accept();
+                Socket s = NetUtils.accept(serverSocket);
                 Utils10.setTcpQuickack(s, true);
                 int id = nextThreadId++;
                 TcpServerThread c = new TcpServerThread(s, this, id);

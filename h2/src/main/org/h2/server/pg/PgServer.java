@@ -195,7 +195,7 @@ public class PgServer implements Service {
         String threadName = Thread.currentThread().getName();
         try {
             while (!stop) {
-                Socket s = serverSocket.accept();
+                Socket s = NetUtils.accept(serverSocket);
                 if (!allow(s)) {
                     trace("Connection not allowed");
                     s.close();

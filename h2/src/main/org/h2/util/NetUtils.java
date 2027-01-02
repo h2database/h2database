@@ -25,6 +25,7 @@ import org.h2.security.CipherFactory;
 public class NetUtils {
 
     private static final int CACHE_MILLIS = 1000;
+    private static final int ACCEPT_RETRY_MILLIS = 100;
     private static InetAddress cachedBindAddress;
     private static String cachedLocalAddress;
     private static long cachedLocalAddressTime;
@@ -232,6 +233,35 @@ public class NetUtils {
             }
         }
         return false;
+    }
+
+    /**
+     * Accept a connection. If that fails although the server socket is still
+     * open, for example because the process has no free file descriptors, try
+     * again after a short pause.
+     *
+     * @param serverSocket the server socket
+     * @return the socket
+     * @throws IOException if the server socket was closed or the current
+     *             thread was interrupted
+     */
+    public static Socket accept(ServerSocket serverSocket) throws IOException {
+        while (true) {
+            try {
+                return serverSocket.accept();
+            } catch (IOException e) {
+                if (serverSocket.isClosed()) {
+                    throw e;
+                }
+                DbException.traceThrowable(e);
+                try {
+                    Thread.sleep(ACCEPT_RETRY_MILLIS);
+                } catch (InterruptedException e2) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
     }
 
     /**

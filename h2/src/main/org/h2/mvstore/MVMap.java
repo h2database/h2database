@@ -1871,6 +1871,17 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
          * to provide opportunity for internal state maintenance.
          */
         public void onPageReplaced() {}
+
+        /**
+         * Whether the map root lock must be held across {@link #decide(Object, Object)}
+         * and the root update, e.g. when the decision maker mutates another map
+         * (such as an undo log) before the root update is committed.
+         *
+         * @return true if the map root lock is required before deciding
+         */
+        public boolean requiresRootLock() {
+            return false;
+        }
     }
 
     /**
@@ -1892,7 +1903,7 @@ public class MVMap<K, V> extends AbstractMap<K, V> implements ConcurrentMap<K, V
                 if (attempt++ == 0) {
                     beforeWrite();
                 }
-                if (attempt > 5 || rootReference.isLocked()) {
+                if (decisionMaker.requiresRootLock() || attempt > 5 || rootReference.isLocked()) {
                     rootReference = lockRoot(rootReference, attempt);
                     locked = true;
                 }

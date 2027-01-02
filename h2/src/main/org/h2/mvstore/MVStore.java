@@ -1003,29 +1003,66 @@ public final class MVStore implements AutoCloseable {
     private ArrayList<Page<?,?>> collectChangedMapRoots(long version) {
         long lastStoredVersion = version - 2;
         ArrayList<Page<?,?>> changed = new ArrayList<>();
-        for (Iterator<MVMap<?, ?>> iter = maps.values().iterator(); iter.hasNext(); ) {
-            MVMap<?, ?> map = iter.next();
-            RootReference<?,?> rootReference = map.setWriteVersion(version);
-            if (rootReference == null) {
-                iter.remove();
-            } else if (map.getCreateVersion() < version && // if map was created after storing started, skip it
-                    !map.isVolatile() &&
-                    map.hasChangesSince(lastStoredVersion)) {
-                assert rootReference.version <= version : rootReference.version + " > " + version;
-                // simply checking rootPage.isSaved() won't work here because
-                // after deletion previously saved page
-                // may pop up as a root, but we still need
-                // to save new root pos in meta
-                changed.add(rootReference.root);
+        int retries = 0;
+        while (true) {
+            changed.clear();
+            MVMap<?, ?>[] mapArray = maps.values().toArray(new MVMap<?, ?>[0]);
+            int expectedMapCount = mapArray.length;
+            RootReference<?, ?>[] refs = new RootReference<?, ?>[expectedMapCount];
+            int activeCount = 0;
+            for (MVMap<?, ?> map : mapArray) {
+                RootReference<?,?> rootReference = map.getRoot();
+                if (rootReference.version < version || rootReference.getAppendCounter() > 0) {
+                    rootReference = map.setWriteVersion(version);
+                    if (rootReference == null) {
+                        maps.remove(map.getId(), map);
+                        expectedMapCount--;
+                        continue;
+                    }
+                }
+                refs[activeCount] = rootReference;
+                mapArray[activeCount] = map;
+                activeCount++;
+                if (map.getCreateVersion() < version && // if map was created after storing started, skip it
+                        !map.isVolatile() &&
+                        rootReference.hasChangesSince(lastStoredVersion, map.isPersistent())) {
+                    assert rootReference.version <= version : rootReference.version + " > " + version;
+                    // simply checking rootPage.isSaved() won't work here because
+                    // after deletion previously saved page
+                    // may pop up as a root, but we still need
+                    // to save new root pos in meta
+                    changed.add(rootReference.root);
+                }
+            }
+            RootReference<?,?> metaRef = meta.getRoot();
+            if (metaRef.version < version || metaRef.getAppendCounter() > 0) {
+                metaRef = meta.setWriteVersion(version);
+            }
+            if (metaRef.hasChangesSince(lastStoredVersion, meta.isPersistent()) || metaChanged) {
+                assert metaRef != null && metaRef.version <= version
+                        : metaRef == null ? "null" : metaRef.version + " > " + version;
+                changed.add(metaRef.root);
+            }
+            if (maps.size() == expectedMapCount
+                    && meta.getRoot() == metaRef
+                    && allRootsUnchanged(mapArray, activeCount, refs)) {
+                return changed;
+            }
+            if (retries++ == 0) {
+                Thread.onSpinWait();
+            } else {
+                Thread.yield();
             }
         }
-        RootReference<?,?> rootReference = meta.setWriteVersion(version);
-        if (meta.hasChangesSince(lastStoredVersion) || metaChanged) {
-            assert rootReference != null && rootReference.version <= version
-                    : rootReference == null ? "null" : rootReference.version + " > " + version;
-            changed.add(rootReference.root);
+    }
+
+    private static boolean allRootsUnchanged(MVMap<?, ?>[] mapArray, int count, RootReference<?, ?>[] refs) {
+        for (int i = 0; i < count; i++) {
+            if (mapArray[i].getRoot() != refs[i]) {
+                return false;
+            }
         }
-        return changed;
+        return true;
     }
 
     public long getTimeAbsolute() {

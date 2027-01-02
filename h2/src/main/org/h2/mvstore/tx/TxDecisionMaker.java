@@ -249,6 +249,11 @@ class TxDecisionMaker<K,V> extends MVMap.DecisionMaker<VersionedValue<V>> {
     }
 
     @Override
+    public final boolean requiresRootLock() {
+        return true;
+    }
+
+    @Override
     public final String toString() {
         return "txdm " + transaction.transactionId;
     }

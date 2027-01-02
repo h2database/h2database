@@ -17,6 +17,7 @@ import java.io.Reader;
 import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,6 +52,12 @@ public final class Transfer {
     private static final int BUFFER_SIZE = 64 * 1024;
     private static final int LOB_MAGIC = 0x1234;
     private static final int LOB_MAC_SALT_LENGTH = 16;
+
+    /**
+     * The number of elements for which memory is allocated before the first of
+     * them was received.
+     */
+    private static final int INITIAL_ELEMENTS = 16;
 
     private static final int NULL = 0;
     private static final int BOOLEAN = 1;
@@ -757,11 +764,7 @@ public final class Transfer {
         ExtTypeInfo ext;
         int c = readInt();
         if (c > 0) {
-            String[] enumerators = new String[c];
-            for (int i = 0; i < c; i++) {
-                enumerators[i] = readString();
-            }
-            ext = new ExtTypeInfoEnum(enumerators);
+            ext = new ExtTypeInfoEnum(readStrings(c));
         } else {
             ext = null;
         }
@@ -1199,25 +1202,25 @@ public final class Transfer {
             }
             if (columnType != null) {
                 TypeInfo elementType = (TypeInfo) columnType.getExtTypeInfo();
-                return ValueArray.get(elementType, readArrayElements(len, elementType), session);
+                return ValueArray.get(elementType, readValues(len, elementType), session);
             }
-            return ValueArray.get(readArrayElements(len, null), session);
+            return ValueArray.get(readValues(len, null), session);
         }
         case ROW: {
             int len = readInt();
-            Value[] list = new Value[len];
             if (columnType != null) {
+                Value[] list = new Value[initialCapacity(len)];
                 ExtTypeInfoRow extTypeInfoRow = (ExtTypeInfoRow) columnType.getExtTypeInfo();
                 Iterator<Entry<String, TypeInfo>> fields = extTypeInfoRow.getFields().iterator();
                 for (int i = 0; i < len; i++) {
+                    if (i == list.length) {
+                        list = Arrays.copyOf(list, nextCapacity(i, len));
+                    }
                     list[i] = readValue(fields.next().getValue());
                 }
                 return ValueRow.get(columnType, list);
             }
-            for (int i = 0; i < len; i++) {
-                list[i] = readValue(null);
-            }
-            return ValueRow.get(list);
+            return ValueRow.get(readValues(len, null));
         }
         case GEOMETRY:
             return ValueGeometry.get(readBytes());
@@ -1251,12 +1254,81 @@ public final class Transfer {
         }
     }
 
-    private Value[] readArrayElements(int len, TypeInfo elementType) throws IOException {
-        Value[] list = new Value[len];
+    /**
+     * Read values. The array grows with the values actually received, it is not
+     * allocated from the declared length up front.
+     *
+     * @param len
+     *            the declared number of values
+     * @param elementType
+     *            the data type of values, or {@code null}
+     * @return the values
+     * @throws IOException on failure
+     */
+    public Value[] readValues(int len, TypeInfo elementType) throws IOException {
+        Value[] list = new Value[initialCapacity(len)];
         for (int i = 0; i < len; i++) {
+            if (i == list.length) {
+                list = Arrays.copyOf(list, nextCapacity(i, len));
+            }
             list[i] = readValue(elementType);
         }
         return list;
+    }
+
+    /**
+     * Read strings. The array grows with the strings actually received, it is
+     * not allocated from the declared length up front.
+     *
+     * @param len
+     *            the declared number of strings
+     * @return the strings
+     * @throws IOException on failure
+     */
+    public String[] readStrings(int len) throws IOException {
+        String[] list = new String[initialCapacity(len)];
+        for (int i = 0; i < len; i++) {
+            if (i == list.length) {
+                list = Arrays.copyOf(list, nextCapacity(i, len));
+            }
+            list[i] = readString();
+        }
+        return list;
+    }
+
+    /**
+     * Read int values. The array grows with the values actually received, it is
+     * not allocated from the declared length up front.
+     *
+     * @param len
+     *            the declared number of values
+     * @return the values
+     * @throws IOException on failure
+     */
+    public int[] readInts(int len) throws IOException {
+        int[] list = new int[initialCapacity(len)];
+        for (int i = 0; i < len; i++) {
+            if (i == list.length) {
+                list = Arrays.copyOf(list, nextCapacity(i, len));
+            }
+            list[i] = readInt();
+        }
+        return list;
+    }
+
+    /**
+     * Get the initial capacity of a list.
+     *
+     * @param len
+     *            the number of elements declared by the other side
+     * @return the number of elements to allocate before they are received
+     */
+    public static int initialCapacity(int len) {
+        return Math.min(len, INITIAL_ELEMENTS);
+    }
+
+    private static int nextCapacity(int capacity, int len) {
+        return (int) Math.min(len, capacity * 2L);
     }
 
     /**

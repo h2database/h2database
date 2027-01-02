@@ -40,16 +40,17 @@ public final class ResultRemote extends FetchedResult {
         trace = session.getTrace();
         this.transfer = transfer;
         this.id = id;
-        this.columns = new ResultColumn[columnCount];
         rowCount = transfer.readRowCount();
+        ArrayList<ResultColumn> list = new ArrayList<>(Transfer.initialCapacity(columnCount));
         for (int i = 0; i < columnCount; i++) {
-            columns[i] = new ResultColumn(transfer);
+            list.add(new ResultColumn(transfer));
         }
+        this.columns = list.toArray(new ResultColumn[0]);
         rowId = -1;
         this.fetchSize = fetchSize;
         if (rowCount >= 0) {
             fetchSize = (int) Math.min(rowCount, fetchSize);
-            result = new ArrayList<>(fetchSize);
+            result = new ArrayList<>(Transfer.initialCapacity(fetchSize));
         } else {
             result = new ArrayList<>();
         }
